@@ -67,6 +67,9 @@ textarea{font:13px var(--mono);min-height:84px;resize:vertical}
 details summary{cursor:pointer;color:var(--muted);font-size:14px}
 #count{text-transform:none;letter-spacing:0}
 .tools{display:grid;gap:8px}
+.dateq{display:flex;gap:8px;align-items:center}
+.dateq label{font-size:13px;color:var(--muted);display:block}
+.dateq input{flex:1;min-width:0;width:auto;min-height:40px}
 .chips{display:flex;gap:6px;flex-wrap:wrap}
 .chip{border:1px solid var(--line);background:transparent;color:var(--muted);border-radius:99px;padding:5px 12px;font:500 13px var(--sans);cursor:pointer}
 .chip[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:var(--accent-fg)}
@@ -83,12 +86,7 @@ details summary{cursor:pointer;color:var(--muted);font-size:14px}
 .bal{font:500 12px var(--mono);border:1px solid var(--line);border-radius:6px;padding:4px 8px;font-variant-numeric:tabular-nums;color:var(--muted)}
 .bal.pos{color:var(--fg);border-color:var(--accent)}
 .bal.usd{color:var(--fg)}
-.qty{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.qty .stepper{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden;align-items:stretch}
-.qty .stepper button{border:0;background:transparent;color:var(--fg);width:40px;font:500 18px var(--sans);cursor:pointer}
-.qty .stepper input{width:56px;text-align:center;border:0;border-radius:0;background:transparent;padding:8px 0;font:500 16px var(--sans);font-variant-numeric:tabular-nums}
-.qty .presets{display:flex;gap:6px}
-.qty span.lbl{font-size:13px;color:var(--muted)}
+
 progress{width:100%;height:6px;accent-color:var(--accent)}
 #pwBox summary{display:flex;justify-content:space-between;align-items:center;gap:8px;list-style:none;font:500 13px var(--sans);letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
 #pwBox summary::-webkit-details-marker{display:none}
@@ -126,27 +124,7 @@ label.watch{font-size:13px}
     <label>Название (пусто = номер по порядку)
       <input id="label" autocomplete="off" placeholder="например: Основной">
     </label>
-    <div class="qty">
-      <span class="lbl">Сколько создать</span>
-      <div class="stepper">
-        <button id="qm" aria-label="Меньше">−</button>
-        <input id="qn" type="number" inputmode="numeric" min="1" max="50" value="1" aria-label="Количество кошельков">
-        <button id="qp" aria-label="Больше">+</button>
-      </div>
-      <div class="presets">
-        <button class="chip" data-q="5">5</button>
-        <button class="chip" data-q="10">10</button>
-        <button class="chip" data-q="20">20</button>
-      </div>
-    </div>
-    <div class="row">
-      <div class="seg" role="group" aria-label="Количество слов">
-        <button id="n12" aria-pressed="true">12 слов</button>
-        <button id="n24" aria-pressed="false">24 слова</button>
-      </div>
-      <button class="btn primary" id="gen">Создать</button>
-    </div>
-    <progress id="prog" max="1" value="0" hidden></progress>
+    <button class="btn primary" id="gen">Создать кошелёк</button>
     <div id="newBox" hidden>
       <div style="display:grid;gap:10px">
         <div class="whead"><strong id="newTitle"></strong><small id="newDate"></small></div>
@@ -172,7 +150,12 @@ label.watch{font-size:13px}
       <label class="check"><input id="notifyOther" type="checkbox" checked> Уведомлять о USDT TRC20 и SOL</label>
     </div>
     <div class="tools" id="tools" hidden>
-      <input id="q" type="search" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Поиск по названию или адресу">
+      <input id="q" type="search" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Название, адрес или дата (14.11)">
+      <div class="dateq">
+        <label for="qd">Создан</label>
+        <input id="qd" type="date" aria-label="Дата создания">
+        <button class="btn small" id="qdClear" hidden>Сбросить дату</button>
+      </div>
       <div class="chips" role="group" aria-label="Фильтр">
         <button class="chip" data-f="all" aria-pressed="true">Все</button>
         <button class="chip" data-f="funded" aria-pressed="false">С балансом</button>
@@ -235,7 +218,7 @@ const TG = (window.Telegram && Telegram.WebApp && Telegram.WebApp.initData) ? Te
 if (TG){ try{ TG.ready(); TG.expand(); }catch(e){} }
 const UID = TG && TG.initDataUnsafe && TG.initDataUnsafe.user ? "_" + TG.initDataUnsafe.user.id : "";
 const LS_PW = "seed_pw" + UID;
-let n = 12, current = null, currentW = null, wallets = [];
+let current = null, currentW = null, wallets = [];
 
 function msg(el, t, cls){ el.textContent = t; el.className = "msg " + (cls||""); }
 function el(tag, cls, txt){ const e = document.createElement(tag); if (cls) e.className = cls; if (txt != null) e.textContent = txt; return e; }
@@ -330,11 +313,37 @@ function isArch(w){
   return u != null && u < ARCH_USD;          // баланс ещё ни разу не проверяли — не прячем
 }
 let archOpen = false;
+// дата в поиске: «14.11», «14.11.26», «14.11.2026», «сегодня», «вчера», месяц («ноябрь», «ноя»)
+const MONTHS = ["янв","фев","мар","апр","мая","июн","июл","авг","сен","окт","ноя","дек"];
+function dateQuery(q){
+  q = q.toLowerCase().replace(/ё/g, "е").trim();
+  const day = (d) => ({d: d.getDate(), m: d.getMonth(), y: d.getFullYear()});
+  if (q === "сегодня") return day(new Date());
+  if (q === "вчера") return day(new Date(Date.now() - 864e5));
+  let m = q.match(/^(\d{1,2})[.\/-](\d{1,2})(?:[.\/-](\d{2}|\d{4}))?$/);
+  if (m){ const d = +m[1], mo = +m[2] - 1; if (d < 1 || d > 31 || mo < 0 || mo > 11) return null;
+    return {d, m: mo, y: m[3] ? (m[3].length === 2 ? 2000 + +m[3] : +m[3]) : null}; }
+  m = q.match(/^(?:(\d{1,2})\s+)?([а-я]{3,})(?:\s+(\d{4}))?$/);
+  if (m){ const i = MONTHS.findIndex(x => m[2].startsWith(x) || (x === "мая" && m[2].startsWith("май")));
+    if (i >= 0) return {d: m[1] ? +m[1] : null, m: i, y: m[3] ? +m[3] : null}; }
+  return null;
+}
+function onDate(w, dq){
+  const t = new Date(w.t);
+  return (dq.d == null || t.getDate() === dq.d) && t.getMonth() === dq.m && (dq.y == null || t.getFullYear() === dq.y);
+}
+function pickedDate(){
+  const v = $("qd").value; if (!v) return null;
+  const [y, m, d] = v.split("-").map(Number); return {d, m: m - 1, y};
+}
 function matches(w, q){
+  const pd = pickedDate(); if (pd && !onDate(w, pd)) return false;
   if (filter === "todo" && w.imp) return false;
   if (filter === "done" && !w.imp) return false;
   if (filter === "funded"){ const b = bal.w[w.k]; if (!b || !Object.values(b).some(v => v > 0)) return false; }
   if (!q) return true;
+  const dq = dateQuery(q);
+  if (dq && onDate(w, dq)) return true;
   q = q.toLowerCase();
   return w.label.toLowerCase().includes(q) || Object.values(w.a).some(x => String(x).toLowerCase().includes(q));
 }
@@ -364,7 +373,7 @@ function renderAddrs(box, a, out){
 const fmtDate = ts => new Date(ts).toLocaleString("ru-RU", {day:"2-digit", month:"2-digit", year:"2-digit", hour:"2-digit", minute:"2-digit"});
 function shareText(w){
   return "🔐 " + w.label + " · " + fmtDate(w.t) + "\n\n" +
-    NAMES_MAIN.filter(([k]) => w.a[k]).map(([k, n]) => n + ": " + w.a[k]).join("\n") + "\n\nСид (зашифрован):\n" + w.c;
+    NAMES_MAIN.filter(([k]) => w.a[k]).map(([k, n]) => n + ": " + w.a[k]).join("\n");
 }
 
 async function markImported(w, badge){
@@ -387,14 +396,17 @@ function renderList(){
     return;
   }
   const q = $("q").value.trim();
+  $("qdClear").hidden = !$("qd").value;
   const shown = wallets.filter(w => matches(w, q));
   const act = shown.filter(w => !isArch(w)), arch = shown.filter(isArch);
   const archAll = wallets.filter(isArch).length;
   $("count").textContent = wallets.length ? (done + " из " + wallets.length + " в SafePal" + (archAll ? " · в архиве " + archAll : "")) : "";
-  if (!act.length) box.appendChild(el("p","empty", q ? "Ничего не найдено по «" + q + "»" + (arch.length ? " — смотрите в архиве." : ".") : (archAll && filter === "all" ? "Все кошельки в архиве." : "В этом фильтре кошельков нет.")));
+  const pdv = $("qd").value ? $("qd").value.split("-").reverse().join(".") : "";
+  if (!act.length && pdv && !q) box.appendChild(el("p","empty", "За " + pdv + " кошельков нет" + (arch.length ? " — смотрите в архиве." : ".")));
+  else if (!act.length) box.appendChild(el("p","empty", q ? "Ничего не найдено по «" + q + "»" + (arch.length ? " — смотрите в архиве." : ".") : (archAll && filter === "all" ? "Все кошельки в архиве." : "В этом фильтре кошельков нет.")));
   for (const w of act) box.appendChild(walletCard(w));
   if (arch.length){
-    const d = el("details"); d.id = "archBox"; d.open = archOpen || !!q;
+    const d = el("details"); d.id = "archBox"; d.open = archOpen || !!q || !!$("qd").value;
     const sm = el("summary", null, "🗄 Архив · " + arch.length);
     const inner = el("div"); inner.style.cssText = "display:grid;gap:10px";
     const fill = () => {
@@ -706,6 +718,8 @@ function openSafePal(out){
   }, 1500);
 }
 $("q").addEventListener("input", renderList);
+$("qd").addEventListener("change", renderList);
+$("qdClear").onclick = () => { $("qd").value = ""; renderList(); };
 document.querySelectorAll(".chip[data-f]").forEach(c => c.onclick = () => {
   filter = c.dataset.f;
   document.querySelectorAll(".chip[data-f]").forEach(x => x.setAttribute("aria-pressed", x === c));
@@ -727,7 +741,7 @@ async function sendByBot(w){
   if (!WORKER_URL || WORKER_URL.startsWith("__") || !TG) return null;
   try {
     const r = await fetch(WORKER_URL, {method:"POST", headers:{"Content-Type":"application/json"},
-      body: JSON.stringify(Object.assign({initData: TG.initData, label: w.label, cipher: w.c}, pickAddr(w.a)))});
+      body: JSON.stringify(Object.assign({initData: TG.initData, label: w.label}, pickAddr(w.a)))});   // фразу в чат не отправляем
     const j = await r.json();
     return j.ok ? true : (j.error || "ошибка");
   } catch(e){ return "нет связи с сервером"; }
@@ -808,21 +822,16 @@ async function convertBtc(){
 $("pw").addEventListener("change", async () => { const n = await convertBtc(); if (n > 0){ renderList(); syncWatch(); } });
 
 /* ---------- создание ---------- */
-function setN(v){ n = v; $("n12").setAttribute("aria-pressed", v===12); $("n24").setAttribute("aria-pressed", v===24); }
-$("n12").onclick = () => setN(12);
-$("n24").onclick = () => setN(24);
-
-const QMAX = 50;
-function getQ(){ let q = parseInt($("qn").value, 10); if (!(q >= 1)) q = 1; if (q > QMAX) q = QMAX; return q; }
-function setQ(q){ $("qn").value = Math.min(QMAX, Math.max(1, q)); $("gen").textContent = getQ() > 1 ? "Создать " + getQ() : "Создать"; }
-$("qm").onclick = () => setQ(getQ() - 1);
-$("qp").onclick = () => setQ(getQ() + 1);
-$("qn").addEventListener("input", () => { $("gen").textContent = getQ() > 1 ? "Создать " + getQ() : "Создать"; });
-$("qn").addEventListener("change", () => setQ(getQ()));
-document.querySelectorAll(".chip[data-q]").forEach(c => c.onclick = () => setQ(parseInt(c.dataset.q, 10)));
+// одно название — один кошелёк: свободный номер «Кошелёк N» и проверка повторов
+const sameName = (a, b) => a.trim().toLowerCase().replace(/ё/g, "е").replace(/\s+/g, " ") === b.trim().toLowerCase().replace(/ё/g, "е").replace(/\s+/g, " ");
+function nextAutoName(){
+  let max = 0;
+  for (const w of wallets){ const m = /^кошел[её]к\s+(\d+)$/i.exec(w.label.trim()); if (m) max = Math.max(max, +m[1]); }
+  return "Кошелёк " + Math.max(max + 1, wallets.length + 1);
+}
 
 async function makeWallet(label, pw){
-  const words = await entropyToMnemonic(crypto.getRandomValues(new Uint8Array(n === 12 ? 16 : 32)));
+  const words = await entropyToMnemonic(crypto.getRandomValues(new Uint8Array(32)));   // всегда 24 слова
   const a = SeedDerive.addresses(words.join(" ")); delete a.btcLegacy; delete a.ton;
   Object.assign(a, SeedDerive.solAtas(a.sol));
   a.btc = SeedDerive.btcAll(words.join(" "))[btcType];
@@ -834,38 +843,29 @@ async function makeWallet(label, pw){
 $("gen").onclick = async () => {
   const pw = $("pw").value;
   if (pw.length < 8){ msg($("m1"), "Сначала задайте пароль шифрования (от 8 символов) — без него кошелёк не сохранить.", "err"); askPw(); return; }
-  const q = getQ(), base = $("label").value.trim(), start = wallets.length;
-  $("gen").disabled = true; $("qm").disabled = $("qp").disabled = true;
-  let saved = 0, sent = 0, sendErr = "", botOn = null;
-  if (q > 1){ $("newBox").hidden = true; $("prog").hidden = false; $("prog").max = q; $("prog").value = 0; }
+  const label = $("label").value.trim().slice(0, 60) || nextAutoName();
+  const dup = wallets.find(x => sameName(x.label, label));
+  if (dup){ msg($("m1"), "Кошелёк «" + dup.label + "» уже есть (" + fmtDate(dup.t) + "). Одно название — один кошелёк: введите другое.", "err"); $("label").focus(); return; }
+  $("gen").disabled = true;
   try {
-    for (let i = 0; i < q; i++){
-      msg($("m1"), q > 1 ? "Создаю " + (i+1) + " из " + q + "…" : "Создаю и шифрую…");
-      const label = base ? (q > 1 ? base + " " + (i+1) : base) : ("Кошелёк " + (start + i + 1));
-      const {w, words} = await makeWallet(label, pw);
-      if (q === 1){
-        current = words; currentW = w;
-        $("newTitle").textContent = label; $("newDate").textContent = fmtDate(w.t);
-        renderWords($("words"), words); $("words").classList.remove("blur"); $("hide").textContent = "Скрыть";
-        renderAddrs($("addrs"), w.a, $("m1"));
-        $("newBox").hidden = false;
-      }
-      try { await saveWallet(w); wallets.unshift(w); saved++; renderList(); } catch(e){}
-      const r = await sendByBot(w);
-      if (r === true){ sent++; botOn = true; } else if (typeof r === "string"){ sendErr = r; } else botOn = false;
-      $("prog").value = i + 1;
-      if (q > 1 && i < q - 1 && botOn) await sleep(1100);   // Telegram: не чаще 1 сообщения в секунду в один чат
-    }
-    const parts = [];
-    parts.push(q > 1 ? ("Создано и сохранено: " + saved + " из " + q) : (saved ? "Сохранено в «Мои кошельки»" : "Не удалось сохранить в список"));
-    if (sent) parts.push(q > 1 ? "бот прислал " + sent + " " + (sent % 10 === 1 && sent % 100 !== 11 ? "сообщение" : (sent % 10 >= 2 && sent % 10 <= 4 && (sent % 100 < 12 || sent % 100 > 14)) ? "сообщения" : "сообщений") : "бот прислал сообщение");
-    if (sendErr) parts.push("бот не отправил: " + sendErr);
-    msg($("m1"), parts.join(" · ") + ".", (saved === q && !sendErr) ? "ok" : "err");
+    msg($("m1"), "Создаю и шифрую…");
+    const {w, words} = await makeWallet(label, pw);
+    current = words; currentW = w;
+    $("newTitle").textContent = label; $("newDate").textContent = fmtDate(w.t);
+    renderWords($("words"), words); $("words").classList.remove("blur"); $("hide").textContent = "Скрыть";
+    renderAddrs($("addrs"), w.a, $("m1"));
+    $("newBox").hidden = false;
+    let saved = false;
+    try { await saveWallet(w); wallets.unshift(w); saved = true; renderList(); } catch(e){}
+    const r = await sendByBot(w);
+    const parts = [saved ? "Сохранено в «Мои кошельки»" : "Не удалось сохранить в список"];
+    if (r === true) parts.push("бот прислал адреса");
+    else if (typeof r === "string") parts.push("бот не отправил: " + r);
+    msg($("m1"), parts.join(" · ") + ".", saved && typeof r !== "string" ? "ok" : "err");
     syncWatch();
     $("label").value = "";
   } catch(e){ msg($("m1"), "Ошибка: " + e.message, "err"); }
-  $("prog").hidden = true;
-  $("gen").disabled = false; $("qm").disabled = $("qp").disabled = false;
+  $("gen").disabled = false;
 };
 $("hide").onclick = () => { const b = $("words").classList.toggle("blur"); $("hide").textContent = b ? "Показать" : "Скрыть"; };
 $("copy").onclick = async () => {
