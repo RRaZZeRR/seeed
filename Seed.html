@@ -2,7 +2,7 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src https://telegram.org 'sha256-1PpfNTykxOFPoboSAw0paCatgjwU/Z5sPy9BQUFgF/w=' 'sha256-ACuxRiq7M64uQ2jg+7XuObOmnTeFWQqdwXUmgDMW5Ec='; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src https://seed-bot.selivanow72.workers.dev https://api.trongrid.io https://mempool.space https://blockstream.info https://solana-rpc.publicnode.com https://api.mainnet-beta.solana.com https://ethereum-rpc.publicnode.com https://cloudflare-eth.com https://bsc-rpc.publicnode.com https://bsc-dataseed.bnbchain.org https://api.coingecko.com; img-src 'self' data:; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src https://telegram.org 'sha256-1PpfNTykxOFPoboSAw0paCatgjwU/Z5sPy9BQUFgF/w=' 'sha256-5t7GLzNCD89wfyvNpqGNhBhtKPzN9f3nl9L2t5Sqyps='; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src https://seed-bot.selivanow72.workers.dev https://api.trongrid.io https://mempool.space https://blockstream.info https://solana-rpc.publicnode.com https://api.mainnet-beta.solana.com https://ethereum-rpc.publicnode.com https://cloudflare-eth.com https://bsc-rpc.publicnode.com https://bsc-dataseed.bnbchain.org https://api.coingecko.com; img-src 'self' data:; base-uri 'none'; form-action 'none'; object-src 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Seed</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
@@ -123,6 +123,8 @@ label.watch{font-size:13px}
           <button id="forgetPw" class="btn small danger" disabled>Удалить сохранённый пароль</button>
         </div>
         <p id="rememberStatus" class="msg" role="status">Проверяю защищённое хранилище Telegram…</p>
+        <div class="row"><button id="backup" class="btn small" disabled>Экспорт обоих списков</button><button id="restore" class="btn small" disabled>Восстановить из копии</button><input id="backupFile" type="file" accept=".json,application/json" hidden></div>
+        <p id="backupStatus" class="msg" role="status"></p>
         <p class="note">Пароль запоминается только на этом устройстве. Используйте функцию только на личном телефоне с блокировкой экрана. Храните независимую резервную копию.</p>
       </div>
     </details>
@@ -176,7 +178,6 @@ label.watch{font-size:13px}
         <button class="chip" data-f="funded" aria-pressed="false">С балансом</button>
       </div>
     </div>
-    <div class="row"><button id="backup" class="btn small" disabled>Экспорт обоих списков</button><button id="restore" class="btn small" disabled>Восстановить из копии</button><input id="backupFile" type="file" accept=".json,application/json" hidden></div>
     <div id="list" style="display:grid;gap:10px"><p class="empty">Загружаю…</p></div>
     <p id="m2" class="msg" role="status"></p>
   </section>
@@ -328,13 +329,17 @@ async function saveWallet(w){
   await store.set(w.k, JSON.stringify({kind:kindOf(w),label:w.label, t:w.t, a:w.a, c:w.c, imp:!!w.imp, bt:w.bt || "native", watch:!!w.watch, arch:!!w.arch, keep:!!w.keep}));
 }
 let filter = "all";
-// Архив: возраст от 3 суток ИЛИ подтверждённая сумма меньше $5.
-const ARCH_DAYS = 3, ARCH_USD = 5;
+// Ненулевой баланс всегда имеет приоритет над возрастом кошелька.
+const ARCH_DAYS=3;
+function walletHasFunds(w){
+ const b=bal.w[w.k];
+ return !!b&&Object.values(b).some(v=>typeof v==="number"&&Number.isFinite(v)&&v>0);
+}
 function archiveReason(w){
-  if(w.arch) return "Ранее помещён в архив";
-  if(Number.isFinite(w.t)&&Date.now()-w.t>=ARCH_DAYS*864e5)return "Возраст от 3 суток";
-  if(completeBalance(w)){const u=usdOf(bal.w[w.k]);if(u!=null&&u<ARCH_USD)return "Баланс меньше $5";}
-  return null; // Ошибка сети или неизвестный баланс не считаются нулём.
+ if(walletHasFunds(w))return null;
+ if(!completeAmounts(w))return null; // Неизвестный/ошибочный баланс оставляем видимым.
+ const older=Number.isFinite(w.t)&&Date.now()-w.t>=ARCH_DAYS*864e5;
+ return older?"Пустой · от 3 суток":"Пустой кошелёк";
 }
 function isArch(w){return archiveReason(w)!==null;}
 let archOpen = false;
@@ -422,7 +427,7 @@ function renderList(){
     const inner = el("div"); inner.style.cssText = "display:grid;gap:10px";
     const fill = () => {
       if (inner.dataset.ready) return; inner.dataset.ready = "1";
-      inner.appendChild(el("p","arch-note", "Сюда автоматически попадают кошельки с подтверждённым балансом меньше $5 или возрастом от 3 суток, даже если на них есть средства. Архив входит в общую сумму; для актуализации нажмите кнопку ниже. Кошельки моложе 3 суток с балансом от $5 после проверки возвращаются в основной список."));
+      inner.appendChild(el("p","arch-note", "Здесь только кошельки с проверенным нулевым балансом. Любые средства, даже меньше $5, возвращают кошелёк в основной список независимо от возраста. Если баланс неизвестен, кошелёк остаётся видимым до проверки. Общая кнопка обновляет также архив."));
       const ab = el("button","btn small","Проверить балансы архива"); ab.id = "archBtn";
       ab.disabled=!archAll; ab.onclick = () => refreshBalances(group.filter(isArch), ab);
       inner.appendChild(ab);
@@ -616,7 +621,12 @@ function usdOf(b){
   for (const [k, v] of Object.entries(b)) if (typeof v === "number" && v !== 0) { const p=bal.px[k] ?? (STABLE.includes(k)?1:null); if (!(p>0)) return null; s+=v*p; }
   return s;
 }
-function completeBalance(w) { const b=bal.w[w.k]; return !!(b && bal.u?.[w.k] && Date.now()-bal.u[w.k]<864e5 && Date.now()-(bal.pt||0)<864e5 && !(bal.f?.[w.k]||[]).length && (kindOf(w)==="phantom"?w.a.sol:w.a.evm) && w.a.solUsdt && w.a.solUsdc && balJobs(w.a).every(([n])=>NET[n].keys.every(k=>Number.isFinite(b[k])))); }
+function completeAmounts(w){
+ const b=bal.w[w.k], a=w.a||{}, nets=kindOf(w)==="phantom"?["sol"]:["tron","btc","sol","eth","bsc"];
+ return !!(b&&bal.u?.[w.k]&&Date.now()-bal.u[w.k]<864e5&&!(bal.f?.[w.k]||[]).length&&a.solUsdt&&a.solUsdc&&
+  nets.every(n=>a[NET[n].addr]&&NET[n].keys.every(k=>Number.isFinite(b[k])&&b[k]>=0)));
+}
+function completeBalance(w){return completeAmounts(w)&&Date.now()-(bal.pt||0)<864e5&&usdOf(bal.w[w.k])!==null;}
 const fmtUsd = v => "$" + v.toLocaleString("ru-RU", {minimumFractionDigits:2, maximumFractionDigits:2});
 function fmtAmt(v, d){ if (typeof v !== "number") return "?"; if (v === 0) return "0"; return v.toLocaleString("ru-RU", {maximumFractionDigits:d}); }
 function renderTotal(){
@@ -674,7 +684,13 @@ function balJobs(a){
 }
 let balBusy = false;
 async function refreshBalances(list, btn){
-  if (!Array.isArray(list)) list = selectedWallets().filter(w => !isArch(w));   // обычное обновление — без архива
+  if(!Array.isArray(list)){
+    // Проверяем и архив: при пополнении кошелёк автоматически вернётся в основной список.
+    const group=selectedWallets(); list=group.slice().sort((a,b)=>{
+      const priority=w=>isArch(w)?2:walletHasFunds(w)?0:Date.now()-w.t>=ARCH_DAYS*864e5?0:1;
+      return priority(a)-priority(b)||b.t-a.t;
+    });
+  }
   btn = btn || $("balBtn");
   const label = btn.textContent;
   if (balBusy || !list.length) return;
@@ -707,8 +723,8 @@ async function refreshBalances(list, btn){
   renderList();
   const moved = group.filter(isArch).length - archBefore;
   msg($("m2"), errs ? "Часть данных не загрузилась (сервис не ответил) — показаны последние известные. Попробуйте обновить через минуту."
-    : moved > 0 ? "В архив ушло кошельков: " + moved + " (баланс меньше $" + ARCH_USD + " или возраст от " + ARCH_DAYS + " суток)."
-    : moved < 0 ? "Из архива вернулось кошельков: " + (-moved) + " — им меньше 3 суток, а баланс от $" + ARCH_USD + "." : "", errs ? "err" : "ok");
+    : moved > 0 ? "В архив ушло кошельков: " + moved + " (подтверждён нулевой баланс)."
+    : moved < 0 ? "Из архива вернулось кошельков: " + (-moved) + " — появились средства или требуется повторная проверка." : "", errs ? "err" : "ok");
 }
 $("balBtn").onclick = () => refreshBalances();
 
@@ -875,7 +891,7 @@ function switchKind(kind){
  $("hn").textContent="Новый кошелёк "+name;$("walletHeading").textContent="Мои кошельки "+name;
  $("label").placeholder=kind==="phantom"?"например: Phantom 1":"например: Основной";
  msg($("m1"),"");msg($("m2"),"");msg($("m3"),"");
- if(listReady){renderList();if(!balBusy&&selectedWallets().some(w=>!isArch(w)&&Date.now()-(bal.u?.[w.k]||0)>600000))refreshBalances();}
+ if(listReady){renderList();if(!balBusy&&selectedWallets().some(w=>Date.now()-(bal.u?.[w.k]||0)>600000))refreshBalances();}
 }
 $("safeTab").onclick=()=>switchKind("safepal");
 $("phantomTab").onclick=()=>switchKind("phantom");
@@ -978,7 +994,7 @@ $("restore").onclick=()=>pendingBackup?restoreBackup(pendingBackup):$("backupFil
 $("backupFile").onchange=()=>{pendingBackup=$("backupFile").files[0];$("backupFile").value="";if(pendingBackup)restoreBackup(pendingBackup);};
 async function restoreBackup(file){
  if(!file||!listReady)return;
- const pw=$("pw").value; if(!pw){askPw();msg($("m2"),"Введите пароль резервной копии и снова нажмите «Восстановить из копии».","err");return;}
+ const pw=$("pw").value; if(!pw){askPw();msg($("backupStatus"),"Введите пароль резервной копии и снова нажмите «Восстановить из копии».","err");return;}
  pendingBackup=null; $("restore").disabled=true;
  let added=0, skipped=0;
  try{
@@ -1003,8 +1019,8 @@ async function restoreBackup(file){
    verified.push({k:"w_"+t,label:z.label.slice(0,60),t,a:addresses,c:z.c,bt,kind,imp:!!z.imp,watch:!!z.watch,arch:!!z.arch,keep:!!z.keep});
   }
   for(const w of verified){await saveWallet(w);wallets.push(w);added++;}
-  wallets.sort((a,b)=>b.t-a.t);renderList();if(await syncWatch())msg($("m2"),"Восстановлено: "+added+(skipped?". Не расшифровано: "+skipped+" — повторите с другим паролем.":""),skipped?"err":"ok");
- }catch(e){renderList();if(added)syncWatch();msg($("m2"),"Восстановлено: "+added+". Ошибка: "+e.message,"err");}
+  wallets.sort((a,b)=>b.t-a.t);renderList();if(await syncWatch())msg($("backupStatus"),"Восстановлено: "+added+(skipped?". Не расшифровано: "+skipped+" — повторите с другим паролем.":""),skipped?"err":"ok");
+ }catch(e){renderList();if(added)syncWatch();msg($("backupStatus"),"Восстановлено: "+added+". Ошибка: "+e.message,"err");}
  finally{$("restore").disabled=false;}
 };
 /* ---------- самопроверка и старт ---------- */
@@ -1014,7 +1030,7 @@ async function start(){
   if(w.join(" ")!=="abandon ".repeat(11)+"about"||SeedDerive.solAddress(w.join(" "))!==SeedDerive.addresses(w.join(" ")).sol||SeedDerive.addresses(w.join(" ")).trx!=="TUEZSdKsoDHQMeZwihtdoBiN46zxhGWYdH")throw Error("самопроверка");
   await loadList();if(!listReady)return;
   await loadNotify();await addSolAtas();renderList();$("gen").disabled=false;
-  await syncWatch();if(selectedWallets().some(w=>!isArch(w)&&Date.now()-(bal.u?.[w.k]||0)>10*60*1000))refreshBalances();
+  await syncWatch();if(selectedWallets().some(w=>Date.now()-(bal.u?.[w.k]||0)>10*60*1000))refreshBalances();
  } catch { $("gen").disabled=true; msg($("m1"),"Ошибка запуска, создание отключено.","err"); }
 }
 start();
