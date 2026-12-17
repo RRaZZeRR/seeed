@@ -2,6 +2,7 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src https://telegram.org 'sha256-gkXcn5c/udP+SB70CxaQPAeT4QfQ2sIl7whW6jrGsRA=' 'sha256-XPuRPflGcWNrYbqTHa1nd24opQBcc7z/BqQ9vU/9ZvY='; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src https://seed-bot.selivanow72.workers.dev https://api.trongrid.io https://mempool.space https://blockstream.info https://solana-rpc.publicnode.com https://api.mainnet-beta.solana.com https://ethereum-rpc.publicnode.com https://cloudflare-eth.com https://bsc-rpc.publicnode.com https://bsc-dataseed.bnbchain.org https://api.coingecko.com; img-src 'self' data:; base-uri 'none'; form-action 'none'; object-src 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Seed</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
@@ -111,9 +112,9 @@ label.watch{font-size:13px}
       <summary><span>🔒 Пароль шифрования</span><span id="pwState" class="pwstate"></span></summary>
       <div style="display:grid;gap:12px;margin-top:12px">
         <label>Без этого пароля сохранённые фразы не открыть
-          <input id="pw" type="password" autocomplete="new-password" placeholder="от 8 символов, лучше 12+">
+          <input id="pw" type="password" autocomplete="new-password" placeholder="от 12 символов">
         </label>
-        <label class="check"><input id="rem" type="checkbox"> Запомнить на этом телефоне</label>
+        <p class="note">Пароль не сохраняется на устройстве. После закрытия приложения введите его снова. Храните резервную копию отдельно.</p>
       </div>
     </details>
   </section>
@@ -161,6 +162,7 @@ label.watch{font-size:13px}
         <button class="chip" data-f="funded" aria-pressed="false">С балансом</button>
       </div>
     </div>
+    <div class="row"><button id="backup" class="btn small" disabled>Экспорт резервной копии</button><button id="restore" class="btn small" disabled>Восстановить из копии</button><input id="backupFile" type="file" accept=".json,application/json" hidden></div>
     <div id="list" style="display:grid;gap:10px"><p class="empty">Загружаю…</p></div>
     <p id="m2" class="msg" role="status"></p>
   </section>
@@ -218,7 +220,9 @@ const TG = (window.Telegram && Telegram.WebApp && Telegram.WebApp.initData) ? Te
 if (TG){ try{ TG.ready(); TG.expand(); }catch(e){} }
 const UID = TG && TG.initDataUnsafe && TG.initDataUnsafe.user ? "_" + TG.initDataUnsafe.user.id : "";
 const LS_PW = "seed_pw" + UID;
-let current = null, currentW = null, wallets = [];
+let lockEpoch=0;
+let current = null, currentW = null, wallets = [], listReady = false;
+$("gen").disabled = true;
 
 function msg(el, t, cls){ el.textContent = t; el.className = "msg " + (cls||""); }
 function el(tag, cls, txt){ const e = document.createElement(tag); if (cls) e.className = cls; if (txt != null) e.textContent = txt; return e; }
@@ -231,9 +235,9 @@ const store = {
   get(keys){ if (!keys.length) return Promise.resolve({});
     return useCloud ? new Promise((ok,no)=>TG.CloudStorage.getItems(keys,(e,v)=>e?no(e):ok(v||{})))
     : Promise.resolve(Object.fromEntries(keys.map(k=>[k,localStorage.getItem(k)]))); },
-  set(k,v){ return useCloud ? new Promise((ok,no)=>TG.CloudStorage.setItem(k,v,(e)=>e?no(e):ok()))
+  set(k,v){ return useCloud ? new Promise((ok,no)=>TG.CloudStorage.setItem(k,v,(e,result)=>e||result===false?no(e||Error("storage")):ok()))
     : Promise.resolve(localStorage.setItem(k,v)); },
-  del(k){ return useCloud ? new Promise((ok,no)=>TG.CloudStorage.removeItem(k,(e)=>e?no(e):ok()))
+  del(k){ return useCloud ? new Promise((ok,no)=>TG.CloudStorage.removeItem(k,(e,result)=>e||result===false?no(e||Error("storage")):ok()))
     : Promise.resolve(localStorage.removeItem(k)); }
 };
 
@@ -270,7 +274,9 @@ async function encrypt(text, pw){
   return "SP1:" + b64(all);
 }
 async function decrypt(c, pw){
+  if (typeof c !== "string" || !/^SP1:[A-Za-z0-9_-]+$/.test(c)) throw new Error("SP1");
   const all = unb64(c.slice(4));
+  if (all.length < 45 || all.length > 1024) throw new Error("SP1");
   const pt = await crypto.subtle.decrypt({name:"AES-GCM", iv:all.slice(16,28)}, await key(pw, all.slice(0,16)), all.slice(28));
   return dec.decode(pt).split(" ");
 }
@@ -308,7 +314,7 @@ const ARCH_DAYS = 7, ARCH_USD = 5;
 function isArch(w){
   if (w.arch) return true;
   if (w.keep) return false;
-  if (Date.now() - w.t < ARCH_DAYS * 864e5) return false;
+  if (Date.now() - w.t < ARCH_DAYS * 864e5 || !completeBalance(w) || w.watch) return false;
   const u = usdOf(bal.w[w.k]);
   return u != null && u < ARCH_USD;          // баланс ещё ни разу не проверяли — не прячем
 }
@@ -348,8 +354,8 @@ function matches(w, q){
   return w.label.toLowerCase().includes(q) || Object.values(w.a).some(x => String(x).toLowerCase().includes(q));
 }
 async function copyText(t, out, ok){
-  try { await navigator.clipboard.writeText(t); msg(out, ok, "ok"); }
-  catch(e){ msg(out, "Не удалось скопировать автоматически. Выделите текст и скопируйте вручную.", "err"); }
+  try { await navigator.clipboard.writeText(t); msg(out, ok, "ok"); return true; }
+  catch(e){ msg(out, "Не удалось скопировать автоматически. Выделите текст и скопируйте вручную.", "err"); return false; }
 }
 function renderWords(box, words){ box.innerHTML = ""; for (const w of words) box.appendChild(el("span", null, w)); box.hidden = false; }
 function addrRow(a, k, name, out){
@@ -411,7 +417,7 @@ function renderList(){
     const inner = el("div"); inner.style.cssText = "display:grid;gap:10px";
     const fill = () => {
       if (inner.dataset.ready) return; inner.dataset.ready = "1";
-      inner.appendChild(el("p","arch-note", "Старше " + ARCH_DAYS + " дней и меньше $" + ARCH_USD + ", или убраны вручную. Их балансы не грузятся при обычном обновлении — проверить можно кнопкой ниже. Если на кошельке появится $5 и больше, он сам вернётся в список."));
+      inner.appendChild(el("p","arch-note", "Старше " + ARCH_DAYS + " дней и меньше $" + ARCH_USD + ", или убраны вручную. Их балансы не грузятся при обычном обновлении — проверить можно кнопкой ниже. Автоматически помещённые в архив кошельки возвращаются после проверки, если баланс $5 и больше; вручную убранные — только вручную."));
       const ab = el("button","btn small","Проверить балансы архива"); ab.id = "archBtn";
       ab.onclick = () => refreshBalances(wallets.filter(isArch), ab);
       inner.appendChild(ab);
@@ -440,7 +446,7 @@ function walletCard(w){
     wc.onchange = async () => {
       w.watch = wc.checked;
       try { await saveWallet(w); } catch(e){ w.watch = !wc.checked; wc.checked = w.watch; msg(out, "Не удалось сохранить, попробуйте ещё раз.", "err"); return; }
-      syncWatch();
+      if (!await syncWatch()) {msg(out,"Изменение сохранено локально, сервер не подтвердил его.","err");return;}
       msg(out, w.watch ? "Слежу за этим кошельком: BTC, USDT TRC20, SOL." : "Больше не слежу за этим кошельком.", "ok");
     };
     const bl = balChips(w);
@@ -449,11 +455,11 @@ function walletCard(w){
     const row = el("div","row");
     const show = el("button","btn small","Показать фразу");
     show.onclick = async () => {
-      if (!words.hidden){ words.hidden = true; show.textContent = "Показать фразу"; return; }
-      const pw = $("pw").value;
+      if (!words.hidden){ words.replaceChildren(); words.hidden = true; show.textContent = "Показать фразу"; return; }
+      const pw = $("pw").value, epoch=lockEpoch;
       if (!pw){ msg(out, "Введите пароль в блоке «Пароль шифрования» вверху.", "err"); askPw(); return; }
       show.disabled = true; msg(out, "Расшифровываю…");
-      try { const ws = await decrypt(w.c, pw); renderWords(words, ws); show.textContent = "Скрыть фразу"; msg(out, ""); }
+      try { const ws = await decrypt(w.c, pw); if(epoch!==lockEpoch){show.disabled=false;return;} renderWords(words, ws); show.textContent = "Скрыть фразу"; msg(out, ""); }
       catch(e){ msg(out, "Пароль не подходит к этому кошельку.", "err"); }
       show.disabled = false;
     };
@@ -473,8 +479,10 @@ function walletCard(w){
       if (needPw()) return;
       msg(out, "Расшифровываю…");
       const ok = await copyLater(phrase(), out, "Фраза скопирована. Вставьте в SafePal → Импорт кошелька.");
-      if (ok) await markImported(w, badge);
+      if (ok) msg(out, "Фраза скопирована. Подтвердите импорт после проверки в SafePal.", "ok");
     };
+    const imported = el("button","btn small",w.imp ? "Снять отметку SafePal" : "Подтвердить импорт");
+    imported.onclick = async () => { const prev=w.imp; w.imp=!prev; try { await saveWallet(w); renderList(); } catch { w.imp=prev; msg(out,"Не удалось сохранить отметку.","err"); } };
     const fw = el("button","btn small","В чат");
     fw.onclick = () => {
       const url = "https://t.me/share/url?url=" + encodeURIComponent(w.label) + "&text=" + encodeURIComponent(shareText(w));
@@ -483,7 +491,8 @@ function walletCard(w){
     const del = el("button","btn small danger","Удалить");
     del.onclick = async () => {
       if (del.dataset.armed !== "1"){ del.dataset.armed = "1"; del.textContent = "Точно удалить?"; setTimeout(()=>{ del.dataset.armed = ""; del.textContent = "Удалить"; }, 4000); return; }
-      try { await store.del(w.k); wallets = wallets.filter(x => x.k !== w.k); renderList(); syncWatch(); msg($("m2"), "Кошелёк удалён из списка. Сообщение в Telegram осталось.", "ok"); }
+      if (!confirm("Удаляется зашифрованная фраза. Убедитесь, что у вас есть независимая резервная копия и доступ к кошельку. Удалить?")) return;
+      try { await store.del(w.k); wallets = wallets.filter(x => x.k !== w.k); delete bal.w[w.k]; if (bal.f) delete bal.f[w.k]; saveBal(); renderList(); if (await syncWatch()) msg($("m2"), "Кошелёк удалён из списка. Сообщение в Telegram осталось.", "ok"); }
       catch(e){ msg(out, "Не получилось удалить, попробуйте ещё раз.", "err"); }
     };
     const inArch = isArch(w);
@@ -495,7 +504,7 @@ function walletCard(w){
       renderList();
       msg($("m2"), inArch ? "«" + w.label + "» вернул в список — в архив сам больше не уйдёт." : "«" + w.label + "» убран в архив.", "ok");
     };
-    row.append(show, cp, arc, del);
+    row.append(show, cp, sp, imported, fw, arc, del);
     card.append(head, wl, bl, ad, row, words, out);
     return card;
   }
@@ -509,9 +518,10 @@ try { const s = JSON.parse(localStorage.getItem(LS_BAL)); if (s && s.w){ bal = s
 function saveBal(){ try { localStorage.setItem(LS_BAL, JSON.stringify(bal)); } catch(e){} }
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 async function getJSON(url, opt){
-  const r = await fetch(url, Object.assign({cache:"no-store"}, opt||{}));
-  if (!r.ok) throw new Error("HTTP " + r.status);
-  return r.json();
+  const controller = new AbortController(); const timer = setTimeout(()=>controller.abort(), 12000);
+  try { const r = await fetch(url, Object.assign({cache:"no-store", signal:controller.signal}, opt||{}));
+    if (!r.ok) throw new Error("HTTP " + r.status); return await r.json();
+  } finally { clearTimeout(timer); }
 }
 // адрес TRON (base58) → 20 байт в hex для вызова контракта
 function tronHex20(addr){
@@ -555,33 +565,38 @@ async function balTron(addr){
   const v = await tronViaServer(addr);
   if (v) return v;
   const j = await tronGet("https://api.trongrid.io/v1/accounts/" + addr);
-  if (!j.data || !j.data.length) return {usdt:0, trx:0};
+  if (!j || j.success === false || !Array.isArray(j.data)) throw new Error("tron");
+  if (!j.data.length) return {usdt: await tronUsdtOnChain(addr), trx:0};
   const d = j.data[0]; let usdt = 0;
   for (const o of (d.trc20 || [])) if (o[USDT_TRC20] != null) usdt = Number(o[USDT_TRC20]) / 1e6;
-  if (usdt > 0) usdt = await tronUsdtOnChain(addr);       // сверка с сетью
+  usdt = await tronUsdtOnChain(addr);       // сверка с сетью
   return {usdt, trx: (d.balance || 0) / 1e6};
 }
 async function firstOk(fns){ let last; for (const f of fns){ try { return await f(); } catch(e){ last = e; } } throw last; }
 async function balBtc(addr){
   const j = await firstOk([() => getJSON("https://mempool.space/api/address/" + addr), () => getJSON("https://blockstream.info/api/address/" + addr)]);
   const c = j.chain_stats, m = j.mempool_stats;
+  if(![c?.funded_txo_sum,c?.spent_txo_sum,m?.funded_txo_sum,m?.spent_txo_sum].every(Number.isFinite))throw Error("btc");
   return (c.funded_txo_sum - c.spent_txo_sum + m.funded_txo_sum - m.spent_txo_sum) / 1e8;
 }
 async function balSol(a){
   // один запрос: баланс SOL + токен-счета USDT и USDC
-  const keys = [a.sol].concat(a.solUsdt ? [a.solUsdt, a.solUsdc] : []);
+  const keys = [a.sol].concat([a.solUsdt,a.solUsdc].filter(Boolean));
   const opt = {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({jsonrpc:"2.0", id:1, method:"getMultipleAccounts", params:[keys, {encoding:"base64"}]})};
-  const j = await firstOk([() => getJSON("https://solana-rpc.publicnode.com", opt), () => getJSON("https://api.mainnet-beta.solana.com", opt)]);
+  const j = await firstOk(["https://solana-rpc.publicnode.com","https://api.mainnet-beta.solana.com"].map(u => async()=>{ const x=await getJSON(u,opt); if (!Array.isArray(x?.result?.value)||x.result.value.length!==keys.length) throw new Error("rpc"); return x; }));
   if (!j.result || !Array.isArray(j.result.value)) throw new Error("rpc");
   const v = j.result.value;
   const tok = acc => {
     if (!acc || !acc.data) return 0;
     const b = Uint8Array.from(atob(acc.data[0]), c => c.charCodeAt(0));
-    if (b.length < 72) return 0;
+    if (b.length < 72) throw Error("token account");
     let n = 0n; for (let i = 7; i >= 0; i--) n = (n << 8n) | BigInt(b[64 + i]);
     return Number(n) / 1e6;
   };
-  return {sol: v[0] ? v[0].lamports / 1e9 : 0, usdtS: tok(v[1]), usdcS: tok(v[2])};
+  const result={sol: v[0] ? v[0].lamports / 1e9 : 0};
+  if (a.solUsdt) result.usdtS=tok(v[keys.indexOf(a.solUsdt)]);
+  if (a.solUsdc) result.usdcS=tok(v[keys.indexOf(a.solUsdc)]);
+  return result;
 }
 // ETH / BNB Chain: родная монета + токены одним пакетным запросом
 const EVM = {
@@ -595,7 +610,7 @@ async function balEvm(chain, addr){
   const calls = [{jsonrpc:"2.0", id:0, method:"eth_getBalance", params:[addr, "latest"]}];
   c.tok.forEach(([, t], i) => calls.push({jsonrpc:"2.0", id:i+1, method:"eth_call", params:[{to:t, data:"0x70a08231" + addr.slice(2).toLowerCase().padStart(64, "0")}, "latest"]}));
   const opt = {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(calls)};
-  const res = await firstOk(c.rpc.map(u => async () => { const x = await getJSON(u, opt); if (!Array.isArray(x) || x.some(y => y.error)) throw new Error("rpc"); return x; }));
+  const res = await firstOk(c.rpc.map(u => async () => { const x = await getJSON(u, opt); if (!Array.isArray(x) || calls.some(call=>!x.some(y=>y.id===call.id && typeof y.result==="string" && /^0x[0-9a-f]+$/i.test(y.result)))) throw new Error("rpc"); return x; }));
   const by = {}; for (const x of res) by[x.id] = x.result;
   const num = (h, d) => (typeof h === "string" && /^0x[0-9a-f]+$/i.test(h)) ? Number(BigInt(h)) / 10 ** d : 0;
   const out = {}; out[c.nat] = num(by[0], 18);
@@ -607,23 +622,24 @@ const CG = {btc:"bitcoin", sol:"solana", trx:"tron", eth:"ethereum", bnb:"binanc
 const STABLE = ["usdt","usdtE","usdcE","dai","usdtB","usdcB","usdtS","usdcS"];
 async function prices(){
   const j = await getJSON("https://api.coingecko.com/api/v3/simple/price?ids=" + Object.values(CG).join(",") + "&vs_currencies=usd");
-  const px = {}; for (const [k, id] of Object.entries(CG)) px[k] = j[id] && j[id].usd || 0;
+  const px = {}; for (const [k, id] of Object.entries(CG)) if (Number.isFinite(j[id]?.usd) && j[id].usd>0) px[k]=j[id].usd;
   for (const k of STABLE) px[k] = 1;
   return px;
 }
 function usdOf(b){
   if (!b || !bal.px) return null;
   let s = 0;
-  for (const [k, v] of Object.entries(b)) if (typeof v === "number") s += v * (bal.px[k] != null ? bal.px[k] : (STABLE.includes(k) ? 1 : 0));
+  for (const [k, v] of Object.entries(b)) if (typeof v === "number" && v !== 0) { const p=bal.px[k] ?? (STABLE.includes(k)?1:null); if (!(p>0)) return null; s+=v*p; }
   return s;
 }
+function completeBalance(w) { const b=bal.w[w.k]; return !!(b && bal.u?.[w.k] && Date.now()-bal.u[w.k]<864e5 && Date.now()-(bal.pt||0)<864e5 && !(bal.f?.[w.k]||[]).length && w.a.evm && w.a.solUsdt && w.a.solUsdc && balJobs(w.a).every(([n])=>NET[n].keys.every(k=>Number.isFinite(b[k])))); }
 const fmtUsd = v => "$" + v.toLocaleString("ru-RU", {minimumFractionDigits:2, maximumFractionDigits:2});
 function fmtAmt(v, d){ if (typeof v !== "number") return "?"; if (v === 0) return "0"; return v.toLocaleString("ru-RU", {maximumFractionDigits:d}); }
 function renderTotal(){
   $("balbar").hidden = !wallets.length;
-  let sum = 0, any = false;
-  for (const w of wallets){ const u = usdOf(bal.w[w.k]); if (u != null){ sum += u; any = true; } }
-  $("total").textContent = any ? fmtUsd(sum) : "—";
+  let sum = 0, any = false, partial = false;
+  for (const w of wallets){ const u = usdOf(bal.w[w.k]); if (u != null){ sum += u; any = true; } if (!completeBalance(w) || u==null) partial=true; }
+  $("total").textContent = any ? (partial ? "≈ " : "") + fmtUsd(sum) : "—";
   if (bal.t) $("balTime").textContent = "Обновлено " + new Date(bal.t).toLocaleString("ru-RU", {day:"2-digit", month:"2-digit", hour:"2-digit", minute:"2-digit"});
 }
 // всегда показываем основные монеты, остальные — только если на них что-то есть
@@ -638,7 +654,7 @@ function balChips(w){
   const b = bal.w[w.k], box = el("div","bals");
   if (!b){ box.appendChild(el("span","bal","Баланс: нажмите «Обновить балансы»")); return box; }
   const failed = (bal.f && bal.f[w.k]) || [];
-  const staleSum = failed.some(n => NET[n].keys.some(k => b[k] > 0));
+  const staleSum = !completeBalance(w);
   const u = usdOf(b);
   box.appendChild(el("span","bal total" + (staleSum ? " stale" : ""), u != null ? (staleSum ? "≈ " : "") + fmtUsd(u) : "—"));
   for (const [k, n, d] of CHIPS_MAIN.concat(CHIPS_MORE)){
@@ -678,7 +694,8 @@ async function refreshBalances(list, btn){
   balBusy = true; btn.disabled = true; $("balBtn").disabled = true;
   const archBefore = wallets.filter(isArch).length;
   let errs = 0;
-  try { bal.px = await prices(); } catch(e){ errs++; }
+  try { bal.px = await prices(); bal.pt=Date.now(); } catch(e){ errs++; }
+  try {
   for (let i = 0; i < list.length; i++){
     const w = list[i], a = w.a;
     btn.textContent = "Загружаю " + (i+1) + " из " + list.length + "…";
@@ -692,13 +709,14 @@ async function refreshBalances(list, btn){
       if (r.status === "fulfilled") Object.assign(cur, r.value);
       else { failed.push(jobs[j][0]); errs++; }
     }
-    bal.w[w.k] = cur;
+    if (!wallets.some(x=>x.k===w.k)) continue;
+    bal.w[w.k] = cur; bal.u=bal.u||{}; if (!failed.length) bal.u[w.k]=Date.now();
     bal.f = bal.f || {};
     if (failed.length) bal.f[w.k] = failed; else delete bal.f[w.k];
     if (i < list.length - 1) await sleep(350);
   }
   bal.t = Date.now(); saveBal();
-  btn.textContent = label; btn.disabled = false; $("balBtn").disabled = false; balBusy = false;
+  } catch(e) { errs++; } finally { btn.textContent = label; btn.disabled = false; $("balBtn").disabled = false; balBusy = false; }
   renderList();
   const moved = wallets.filter(isArch).length - archBefore;
   msg($("m2"), errs ? "Часть данных не загрузилась (сервис не ответил) — показаны последние известные. Попробуйте обновить через минуту."
@@ -730,9 +748,9 @@ async function loadList(){
   try {
     const keys = (await store.keys()).filter(k => k.startsWith("w_"));
     const vals = await store.get(keys);
-    wallets = keys.map(k => { try { const w = Object.assign({k}, JSON.parse(vals[k])); dropAlts(w.a); return w; } catch(e){ return null; } })
-                  .filter(Boolean).sort((a,b) => b.t - a.t);
-  } catch(e){ wallets = []; msg($("m2"), "Не удалось загрузить список: " + e, "err"); }
+    const loaded=keys.map(k=>{ const w=Object.assign({},JSON.parse(vals[k]),{k}); if (!w.a || !w.c || typeof w.label!=="string") throw new Error("повреждённая запись"); dropAlts(w.a); return w; });
+    wallets=loaded.sort((a,b)=>b.t-a.t); listReady=true; $("backup").disabled=false; $("restore").disabled=false;
+  } catch(e){ listReady=false; msg($("m2"), "Не удалось загрузить список. Перезапустите приложение, синхронизация остановлена.", "err"); return; }
   renderList();
 }
 
@@ -740,21 +758,24 @@ async function loadList(){
 async function sendByBot(w){
   if (!WORKER_URL || WORKER_URL.startsWith("__") || !TG) return null;
   try {
-    const r = await fetch(WORKER_URL, {method:"POST", headers:{"Content-Type":"application/json"},
+    const j = await getJSON(WORKER_URL, {method:"POST", headers:{"Content-Type":"application/json"},
       body: JSON.stringify(Object.assign({initData: TG.initData, label: w.label}, pickAddr(w.a)))});   // фразу в чат не отправляем
-    const j = await r.json();
     return j.ok ? true : (j.error || "ошибка");
   } catch(e){ return "нет связи с сервером"; }
 }
 
 let notifyBtc = true, notifyOther = true;
-async function syncWatch(){
-  if (!WORKER_URL || WORKER_URL.startsWith("__") || !TG) return;
-  try {
-    await fetch(WORKER_URL.replace(/\/$/,"") + "/watch", {method:"POST", headers:{"Content-Type":"application/json"},
-      body: JSON.stringify({initData: TG.initData, notifyBtc, notifyOther,
-        wallets: wallets.map(w => Object.assign({label: w.label, t: w.t, watch: !!w.watch}, pickAddr(w.a)))})});
-  } catch(e){}
+let syncTail=Promise.resolve();
+function syncWatch(){
+  if (!listReady) return Promise.resolve(false);
+  if (!TG) return Promise.resolve(true);
+  const run=async()=>{
+    try {
+      const j=await getJSON(WORKER_URL.replace(/\/$/,"")+"/watch",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({initData:TG.initData,notifyBtc,notifyOther,wallets:wallets.map(w=>Object.assign({label:w.label,t:w.t,watch:!!w.watch},pickAddr(w.a)))})});
+      if(!j.ok) throw Error(j.error||"sync"); return true;
+    } catch { msg($("m2"),"Сервер не подтвердил синхронизацию. Откройте приложение заново и проверьте настройки.","err"); return false; }
+  };
+  syncTail=syncTail.then(run,run); return syncTail;
 }
 async function loadNotify(){
   try {
@@ -768,7 +789,7 @@ async function loadNotify(){
 async function onNotifyChange(){
   notifyBtc = $("notifyBtc").checked; notifyOther = $("notifyOther").checked;
   try { await store.set("s_nbtc", notifyBtc ? "1" : "0"); await store.set("s_noth", notifyOther ? "1" : "0"); } catch(e){}
-  await syncWatch();
+  if (!await syncWatch()) return;
   msg($("m2"), "Уведомления: BTC — " + (notifyBtc ? "вкл" : "выкл") + ", остальные монеты — " + (notifyOther ? "вкл" : "выкл") + ".", "ok");
 }
 $("notifyBtc").onchange = onNotifyChange;
@@ -796,7 +817,7 @@ async function migrateEvm(){
 // токен-счета USDT/USDC в Solana считаются из адреса SOL — пароль не нужен
 async function addSolAtas(){
   let n = 0;
-  for (const w of wallets) if (w.a.sol && !w.a.solUsdt){
+  for (const w of wallets) if (w.a.sol && (!w.a.solUsdt || !w.a.solUsdc)){
     try { Object.assign(w.a, SeedDerive.solAtas(w.a.sol)); await saveWallet(w); n++; } catch(e){}
   }
   return n;
@@ -806,20 +827,8 @@ $("pw").addEventListener("change", migrateEvm);
 /* ---------- BTC-адрес: всегда Native SegWit (bc1q…) ---------- */
 const btcType = "native";
 // кошельки, у которых раньше выбирали другой формат, возвращаем на bc1q (нужен пароль — адрес считается из фразы)
-async function convertBtc(){
-  const pw = $("pw").value;
-  const todo = wallets.filter(w => (w.bt || "native") !== "native");
-  if (!todo.length || !pw) return 0;
-  let done = 0;
-  for (const w of todo){
-    try {
-      w.a.btc = SeedDerive.btcAll((await decrypt(w.c, pw)).join(" ")).native; w.bt = "native";
-      delete bal.w[w.k]; await saveWallet(w); done++;
-    } catch(e){}
-  }
-  return done;
-}
-$("pw").addEventListener("change", async () => { const n = await convertBtc(); if (n > 0){ renderList(); syncWatch(); } });
+// Существующий BTC-адрес никогда не заменяем автоматически.
+const convertBtc=async()=>0;
 
 /* ---------- создание ---------- */
 // одно название — один кошелёк: свободный номер «Кошелёк N» и проверка повторов
@@ -841,22 +850,24 @@ async function makeWallet(label, pw){
 }
 
 $("gen").onclick = async () => {
+  if (!listReady) return;
   const pw = $("pw").value;
-  if (pw.length < 8){ msg($("m1"), "Сначала задайте пароль шифрования (от 8 символов) — без него кошелёк не сохранить.", "err"); askPw(); return; }
+  if (pw.length < 12){ msg($("m1"), "Сначала задайте пароль шифрования (от 12 символов) — без него кошелёк не сохранить.", "err"); askPw(); return; }
   const label = $("label").value.trim().slice(0, 60) || nextAutoName();
   const dup = wallets.find(x => sameName(x.label, label));
   if (dup){ msg($("m1"), "Кошелёк «" + dup.label + "» уже есть (" + fmtDate(dup.t) + "). Одно название — один кошелёк: введите другое.", "err"); $("label").focus(); return; }
   $("gen").disabled = true;
   try {
     msg($("m1"), "Создаю и шифрую…");
-    const {w, words} = await makeWallet(label, pw);
-    current = words; currentW = w;
+    const epoch=lockEpoch; const {w, words} = await makeWallet(label, pw);
+    current = epoch===lockEpoch?words:null; currentW = w;
     $("newTitle").textContent = label; $("newDate").textContent = fmtDate(w.t);
-    renderWords($("words"), words); $("words").classList.remove("blur"); $("hide").textContent = "Скрыть";
+    if(current)renderWords($("words"),words);else{$("words").replaceChildren();$("words").hidden=true;} $("words").classList.remove("blur"); $("hide").textContent = current?"Скрыть":"Показать";
     renderAddrs($("addrs"), w.a, $("m1"));
     $("newBox").hidden = false;
     let saved = false;
     try { await saveWallet(w); wallets.unshift(w); saved = true; renderList(); } catch(e){}
+    if (!saved) { msg($("m1"),"НЕ сохранено! Не пополняйте этот адрес. Сохраните фразу офлайн до закрытия страницы.","err"); return; }
     const r = await sendByBot(w);
     const parts = [saved ? "Сохранено в «Мои кошельки»" : "Не удалось сохранить в список"];
     if (r === true) parts.push("бот прислал адреса");
@@ -864,30 +875,32 @@ $("gen").onclick = async () => {
     msg($("m1"), parts.join(" · ") + ".", saved && typeof r !== "string" ? "ok" : "err");
     syncWatch();
     $("label").value = "";
-  } catch(e){ msg($("m1"), "Ошибка: " + e.message, "err"); }
-  $("gen").disabled = false;
+  } catch(e){ msg($("m1"), "Ошибка: " + e.message, "err"); } finally { $("gen").disabled = !listReady; }
 };
-$("hide").onclick = () => { const b = $("words").classList.toggle("blur"); $("hide").textContent = b ? "Показать" : "Скрыть"; };
+$("hide").onclick = () => { const box=$("words"); if (!box.hidden) { box.replaceChildren(); box.hidden=true; $("hide").textContent="Показать"; } else if(current) { renderWords(box,current); $("hide").textContent="Скрыть"; } };
 $("copy").onclick = async () => {
   if (!current) return;
   await copyText(current.join(" "), $("m1"), "Фраза скопирована. Вставьте в SafePal → Импорт кошелька.");
-  if (currentW && !currentW.imp){ await markImported(currentW, null); renderList(); }
+  // Импорт отмечается только вручную после проверки в SafePal.
 };
 
 /* ---------- пароль ---------- */
 // плашка пароля свёрнута; открывается по нажатию или сама, когда пароль нужен
 function askPw(){ $("pwBox").open = true; $("pwBox").scrollIntoView({behavior:"smooth", block:"start"}); setTimeout(() => $("pw").focus(), 250); }
 function pwState(){
-  const v = $("pw").value, e = $("pwState");
-  e.textContent = v ? ("✓ введён" + ($("rem").checked ? ", запомнен" : "")) : "не введён";
-  e.className = "pwstate " + (v ? "ok" : "no");
+ const v=$("pw").value,e=$("pwState"); e.textContent=v?"✓ введён":"не введён"; e.className="pwstate "+(v?"ok":"no");
 }
-$("pw").addEventListener("input", pwState); $("rem").addEventListener("change", pwState);
-try { const s = localStorage.getItem(LS_PW); if (s){ $("pw").value = s; $("rem").checked = true; } } catch(e){}
-function savePw(){ try { if ($("rem").checked && $("pw").value) localStorage.setItem(LS_PW, $("pw").value); else localStorage.removeItem(LS_PW); } catch(e){} }
-$("rem").onchange = savePw; $("pw").addEventListener("change", savePw);
+$("pw").addEventListener("input",pwState);
+try { localStorage.removeItem(LS_PW); localStorage.removeItem("seed_pw"); } catch {}
 pwState();
-
+function lockSecrets(){
+ lockEpoch++; $("pw").value=""; pwState(); current=null; if(currentW&&wallets.some(w=>w.k===currentW.k))currentW=null;
+ for(const id of ["words","dWords"]) { $(id).replaceChildren(); $(id).hidden=true; }
+ $("newBox").hidden=true; $("dIn").value="";
+ if(listReady) renderList();
+}
+document.addEventListener("visibilitychange",()=>{ if(document.hidden) lockSecrets(); });
+window.addEventListener("pagehide",lockSecrets);
 /* ---------- ручная расшифровка ---------- */
 $("dec").onclick = async () => {
   const raw = $("dIn").value.replace(/\s+/g,"").match(/sp1:([A-Za-z0-9_-]+)/i);
@@ -895,20 +908,61 @@ $("dec").onclick = async () => {
   if (!raw){ msg($("m3"), "Не нашёл шифр: вставьте строку целиком, она начинается с SP1:", "err"); return; }
   if (!$("pw").value){ msg($("m3"), "Введите пароль в блоке «Пароль шифрования» вверху.", "err"); askPw(); return; }
   try {
-    const words = await decrypt("SP1:" + raw[1], $("pw").value);
+    const epoch=lockEpoch; const words = await decrypt("SP1:" + raw[1], $("pw").value);
+    if (!(await validMnemonic(words))) throw Error("BIP39");
+    if(epoch!==lockEpoch)return;
     renderWords($("dWords"), words);
     try { const ad = SeedDerive.addresses(words.join(" ")); ad.btc = SeedDerive.btcAll(words.join(" "))[btcType]; renderAddrs($("dAddrs"), ad, $("m3")); } catch(_){}
     msg($("m3"), (await validMnemonic(words)) ? "Готово, контрольная сумма фразы верна." : "Расшифровано, но фраза не прошла проверку BIP39.", "ok");
   } catch(e){ msg($("m3"), "Неверный пароль или шифр повреждён.", "err"); }
 };
 
+/* ---------- резервное копирование SP1 (без паролей и открытых фраз) ---------- */
+$("backup").onclick=()=>{
+ if(!listReady)return;
+ const backupWallets=currentW&&!wallets.some(w=>w.k===currentW.k)?wallets.concat(currentW):wallets;
+ const payload={format:"seed-backup-1",wallets:backupWallets.map(({k,label,t,a,c,imp,bt,watch,arch,keep})=>({k,label,t,a,c,imp,bt,watch,arch,keep}))};
+ const u=URL.createObjectURL(new Blob([JSON.stringify(payload,null,2)],{type:"application/json"}));
+ const a=document.createElement("a"); a.href=u; a.download="Seed-backup-"+new Date().toISOString().slice(0,10)+".json"; a.click(); setTimeout(()=>URL.revokeObjectURL(u),30000);
+};
+let pendingBackup=null;
+$("restore").onclick=()=>pendingBackup?restoreBackup(pendingBackup):$("backupFile").click();
+$("backupFile").onchange=()=>{pendingBackup=$("backupFile").files[0];$("backupFile").value="";if(pendingBackup)restoreBackup(pendingBackup);};
+async function restoreBackup(file){
+ if(!file||!listReady)return;
+ const pw=$("pw").value; if(!pw){askPw();msg($("m2"),"Введите пароль резервной копии и снова нажмите «Восстановить из копии».","err");return;}
+ pendingBackup=null; $("restore").disabled=true;
+ let added=0, skipped=0;
+ try{
+  if(file.size>5e6)throw Error("Файл слишком большой");
+  const x=JSON.parse(await file.text()); if(x.format!=="seed-backup-1"||!Array.isArray(x.wallets)||x.wallets.length>1024)throw Error("Неверный формат");
+  const verified=[];
+  for(const z of x.wallets){
+   if(!z||typeof z.label!=="string"||!z.a||!Number.isSafeInteger(z.t)||z.t<=0||z.t>Date.now()+60000)throw Error("Неверная запись");
+   if(wallets.some(w=>w.c===z.c)||verified.some(w=>w.c===z.c))continue;
+   let words;try{words=await decrypt(z.c,pw);}catch{skipped++;continue;}if(!await validMnemonic(words))throw Error("Неверная фраза");
+   const phrase=words.join(" "), a=SeedDerive.addresses(phrase), all=SeedDerive.btcAll(phrase);
+   const bt=Object.keys(all).find(k=>all[k]===z.a.btc); if(!bt||z.a.trx!==a.trx||z.a.sol!==a.sol||(z.a.evm&&z.a.evm.toLowerCase()!==a.evm.toLowerCase()))throw Error("Адреса копии не совпадают с фразой");
+   const addresses=pickAddr({...a,btc:all[bt],...SeedDerive.solAtas(a.sol)});
+   let t=z.t;while(wallets.some(w=>w.t===t)||verified.some(w=>w.t===t))t++;
+   verified.push({k:"w_"+t,label:z.label.slice(0,60),t,a:addresses,c:z.c,bt,imp:!!z.imp,watch:!!z.watch,arch:!!z.arch,keep:!!z.keep});
+  }
+  for(const w of verified){await saveWallet(w);wallets.push(w);added++;}
+  wallets.sort((a,b)=>b.t-a.t);renderList();if(await syncWatch())msg($("m2"),"Восстановлено: "+added+(skipped?". Не расшифровано: "+skipped+" — повторите с другим паролем.":""),skipped?"err":"ok");
+ }catch(e){renderList();if(added)syncWatch();msg($("m2"),"Восстановлено: "+added+". Ошибка: "+e.message,"err");}
+ finally{$("restore").disabled=false;}
+};
 /* ---------- самопроверка и старт ---------- */
-entropyToMnemonic(new Uint8Array(16)).then(w => {
-  const ok = w.join(" ") === "abandon ".repeat(11) + "about" &&
-    SeedDerive.addresses(w.join(" ")).trx === "TUEZSdKsoDHQMeZwihtdoBiN46zxhGWYdH";
-  if (!ok){ $("gen").disabled = true; msg($("m1"), "Ошибка самопроверки, создание отключено.", "err"); }
-});
-loadList().then(async () => { await loadNotify(); const cn = await convertBtc(); if (cn > 0) renderList(); await addSolAtas(); syncWatch(); migrateEvm(); if (wallets.length && Date.now() - (bal.t || 0) > 10*60*1000) refreshBalances(); });
+async function start(){
+ try {
+  const w=await entropyToMnemonic(new Uint8Array(16));
+  if(w.join(" ")!=="abandon ".repeat(11)+"about"||SeedDerive.addresses(w.join(" ")).trx!=="TUEZSdKsoDHQMeZwihtdoBiN46zxhGWYdH")throw Error("самопроверка");
+  await loadList();if(!listReady)return;
+  await loadNotify();await addSolAtas();renderList();$("gen").disabled=false;
+  await syncWatch();if(wallets.length&&Date.now()-(bal.t||0)>10*60*1000)refreshBalances();
+ } catch { $("gen").disabled=true; msg($("m1"),"Ошибка запуска, создание отключено.","err"); }
+}
+start();
 </script>
 </body>
 </html>
