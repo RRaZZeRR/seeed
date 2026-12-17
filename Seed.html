@@ -2,7 +2,7 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src https://telegram.org 'sha256-1PpfNTykxOFPoboSAw0paCatgjwU/Z5sPy9BQUFgF/w=' 'sha256-rQnpgj2zN12bG7NPDwSlxKMujX6EtJOMN40nkH+snxk='; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src https://seed-bot.selivanow72.workers.dev https://api.trongrid.io https://mempool.space https://blockstream.info https://solana-rpc.publicnode.com https://api.mainnet-beta.solana.com https://ethereum-rpc.publicnode.com https://cloudflare-eth.com https://bsc-rpc.publicnode.com https://bsc-dataseed.bnbchain.org https://api.coingecko.com; img-src 'self' data:; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src https://telegram.org 'sha256-1PpfNTykxOFPoboSAw0paCatgjwU/Z5sPy9BQUFgF/w=' 'sha256-ACuxRiq7M64uQ2jg+7XuObOmnTeFWQqdwXUmgDMW5Ec='; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src https://seed-bot.selivanow72.workers.dev https://api.trongrid.io https://mempool.space https://blockstream.info https://solana-rpc.publicnode.com https://api.mainnet-beta.solana.com https://ethereum-rpc.publicnode.com https://cloudflare-eth.com https://bsc-rpc.publicnode.com https://bsc-dataseed.bnbchain.org https://api.coingecko.com; img-src 'self' data:; base-uri 'none'; form-action 'none'; object-src 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Seed</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
@@ -328,16 +328,15 @@ async function saveWallet(w){
   await store.set(w.k, JSON.stringify({kind:kindOf(w),label:w.label, t:w.t, a:w.a, c:w.c, imp:!!w.imp, bt:w.bt || "native", watch:!!w.watch, arch:!!w.arch, keep:!!w.keep}));
 }
 let filter = "all";
-// архив: кошелёк старше недели, на котором меньше $5 (по последней проверке), или убранный вручную.
-// Балансы архива не загружаются при обновлении — поэтому список и сумма грузятся быстрее.
-const ARCH_DAYS = 7, ARCH_USD = 5;
-function isArch(w){
-  if (w.arch) return true;
-  if (w.keep) return false;
-  if (Date.now() - w.t < ARCH_DAYS * 864e5 || !completeBalance(w) || w.watch) return false;
-  const u = usdOf(bal.w[w.k]);
-  return u != null && u < ARCH_USD;          // баланс ещё ни разу не проверяли — не прячем
+// Архив: возраст от 3 суток ИЛИ подтверждённая сумма меньше $5.
+const ARCH_DAYS = 3, ARCH_USD = 5;
+function archiveReason(w){
+  if(w.arch) return "Ранее помещён в архив";
+  if(Number.isFinite(w.t)&&Date.now()-w.t>=ARCH_DAYS*864e5)return "Возраст от 3 суток";
+  if(completeBalance(w)){const u=usdOf(bal.w[w.k]);if(u!=null&&u<ARCH_USD)return "Баланс меньше $5";}
+  return null; // Ошибка сети или неизвестный баланс не считаются нулём.
 }
+function isArch(w){return archiveReason(w)!==null;}
 let archOpen = false;
 // дата в поиске: «14.11», «14.11.26», «14.11.2026», «сегодня», «вчера», месяц («ноябрь», «ноя»)
 const MONTHS = ["янв","фев","мар","апр","мая","июн","июл","авг","сен","окт","ноя","дек"];
@@ -397,11 +396,6 @@ function renderAddrs(box, a, out){
   box.hidden = false;
 }
 const fmtDate = ts => new Date(ts).toLocaleString("ru-RU", {day:"2-digit", month:"2-digit", year:"2-digit", hour:"2-digit", minute:"2-digit"});
-function shareText(w){
-  return "🔐 " + kindName(w)+" · "+w.label + " · " + fmtDate(w.t) + "\n\n" +
-    NAMES_MAIN.filter(([k]) => w.a[k]).map(([k, n]) => n + ": " + w.a[k]).join("\n");
-}
-
 function renderList(){
   const group=selectedWallets(), name=activeKind==="phantom"?"Phantom":"SafePal";
   const box = $("list"); box.innerHTML = "";
@@ -411,10 +405,6 @@ function renderList(){
   $("notifyRow").hidden = !group.length;
   $("notifyBtcLabel").hidden=activeKind==="phantom"; $("notifyOtherLabel").hidden=activeKind==="phantom"; $("notifyPhantomLabel").hidden=activeKind!=="phantom";
   renderTotal();
-  if (!group.length){
-    box.appendChild(el("p","empty", "Пока пусто. Нажмите «Создать» — кошелёк сохранится здесь."));
-    return;
-  }
   const q = $("q").value.trim();
   $("qdClear").hidden = !$("qd").value;
   const shown = group.filter(w => matches(w, q));
@@ -422,19 +412,21 @@ function renderList(){
   const archAll = group.filter(isArch).length;
   $("count").textContent = group.length ? (done + " из " + group.length + " в "+name + (archAll ? " · в архиве " + archAll : "")) : "";
   const pdv = $("qd").value ? $("qd").value.split("-").reverse().join(".") : "";
-  if (!act.length && pdv && !q) box.appendChild(el("p","empty", "За " + pdv + " кошельков нет" + (arch.length ? " — смотрите в архиве." : ".")));
+  if(!group.length)box.appendChild(el("p","empty","Пока пусто. Нажмите «Создать кошелёк»."));
+  else if (!act.length && pdv && !q) box.appendChild(el("p","empty", "За " + pdv + " кошельков нет" + (arch.length ? " — смотрите в архиве." : ".")));
   else if (!act.length) box.appendChild(el("p","empty", q ? "Ничего не найдено по «" + q + "»" + (arch.length ? " — смотрите в архиве." : ".") : (archAll && filter === "all" ? "Все кошельки в архиве." : "В этом фильтре кошельков нет.")));
   for (const w of act) box.appendChild(walletCard(w));
-  if (arch.length){
-    const d = el("details"); d.id = "archBox"; d.open = archOpen || !!q || !!$("qd").value;
+  {
+    const d = el("details"); d.id = "archBox"; d.open = archOpen || !!q || !!$("qd").value || (!act.length && arch.length>0);
     const sm = el("summary", null, "🗄 Архив · " + arch.length);
     const inner = el("div"); inner.style.cssText = "display:grid;gap:10px";
     const fill = () => {
       if (inner.dataset.ready) return; inner.dataset.ready = "1";
-      inner.appendChild(el("p","arch-note", "Старше " + ARCH_DAYS + " дней и меньше $" + ARCH_USD + ", или убраны вручную. Их балансы не грузятся при обычном обновлении — проверить можно кнопкой ниже. Автоматически помещённые в архив кошельки возвращаются после проверки, если баланс $5 и больше; вручную убранные — только вручную."));
+      inner.appendChild(el("p","arch-note", "Сюда автоматически попадают кошельки с подтверждённым балансом меньше $5 или возрастом от 3 суток, даже если на них есть средства. Архив входит в общую сумму; для актуализации нажмите кнопку ниже. Кошельки моложе 3 суток с балансом от $5 после проверки возвращаются в основной список."));
       const ab = el("button","btn small","Проверить балансы архива"); ab.id = "archBtn";
-      ab.onclick = () => refreshBalances(group.filter(isArch), ab);
+      ab.disabled=!archAll; ab.onclick = () => refreshBalances(group.filter(isArch), ab);
       inner.appendChild(ab);
+      if(!arch.length)inner.appendChild(el("p","empty",archAll?"Нет совпадений в архиве.":"Архив пока пуст."));
       for (const w of arch) inner.appendChild(walletCard(w));   // карточки архива строим только при открытии
     };
     d.addEventListener("toggle", () => { archOpen = d.open; if (d.open) fill(); });
@@ -480,14 +472,6 @@ function walletCard(w){
     };
     const needPw = () => { if (!$("pw").value){ msg(out, "Введите пароль в блоке «Пароль шифрования» вверху.", "err"); askPw(); return true; } return false; };
     const phrase = () => decrypt(w.c, $("pw").value).then(ws => ws.join(" "));
-    const sp = el("button","btn small primary",phantom?"Скопировать для Phantom":"Открыть в SafePal");
-    sp.onclick = async () => {
-      if (needPw()) return;
-      msg(out, "Расшифровываю…");
-      const ok = await copyLater(phrase(), out, phantom?"Фраза скопирована. Откройте Phantom и импортируйте фразу восстановления. Сверьте адрес Solana.":"Фраза скопирована. В SafePal: «+» → Импорт кошелька → Фраза восстановления → Вставить.");
-      if (!ok) return;
-      if(!phantom)openSafePal(out);
-    };
     const cp = el("button","btn small","Копировать фразу");
     // скопировали фразу — считаем, что кошелёк импортирован в SafePal
     cp.onclick = async () => {
@@ -496,30 +480,15 @@ function walletCard(w){
       const ok = await copyLater(phrase(), out, "Фраза скопирована. Вставьте в "+name+" → Импорт кошелька.");
       if (ok) msg(out, "Фраза скопирована. Подтвердите импорт после проверки в "+name+".", "ok");
     };
-    const imported = el("button","btn small",w.imp ? "Снять отметку "+name : "Подтвердить импорт");
-    imported.onclick = async () => { const prev=w.imp; w.imp=!prev; try { await saveWallet(w); renderList(); } catch { w.imp=prev; msg(out,"Не удалось сохранить отметку.","err"); } };
-    const fw = el("button","btn small","В чат");
-    fw.onclick = () => {
-      const url = "https://t.me/share/url?url=" + encodeURIComponent(w.label) + "&text=" + encodeURIComponent(shareText(w));
-      if (TG && TG.openTelegramLink) TG.openTelegramLink(url); else window.open(url, "_blank");
-    };
-    const del = el("button","btn small danger","Удалить");
-    del.onclick = async () => {
-      if (del.dataset.armed !== "1"){ del.dataset.armed = "1"; del.textContent = "Точно удалить?"; setTimeout(()=>{ del.dataset.armed = ""; del.textContent = "Удалить"; }, 4000); return; }
-      if (!confirm("Удаляется зашифрованная фраза. Убедитесь, что у вас есть независимая резервная копия и доступ к кошельку. Удалить?")) return;
-      try { await store.del(w.k); wallets = wallets.filter(x => x.k !== w.k); delete bal.w[w.k]; if (bal.f) delete bal.f[w.k]; saveBal(); renderList(); if (await syncWatch()) msg($("m2"), "Кошелёк удалён из списка. Сообщение в Telegram осталось.", "ok"); }
-      catch(e){ msg(out, "Не получилось удалить, попробуйте ещё раз.", "err"); }
-    };
-    const inArch = isArch(w);
-    const arc = el("button","btn small", inArch ? "Вернуть из архива" : "В архив");
-    arc.onclick = async () => {
-      const prev = [w.arch, w.keep];
-      if (inArch){ w.arch = false; w.keep = true; } else { w.arch = true; w.keep = false; }
-      try { await saveWallet(w); } catch(e){ [w.arch, w.keep] = prev; msg(out, "Не удалось сохранить, попробуйте ещё раз.", "err"); return; }
-      renderList();
-      msg($("m2"), inArch ? "«" + w.label + "» вернул в список — в архив сам больше не уйдёт." : "«" + w.label + "» убран в архив.", "ok");
-    };
-    row.append(show, phantom?sp:cp); if(!phantom)row.append(sp); row.append(imported, fw, arc, del);
+    row.append(show,cp);
+    // Подтверждение импорта доступно один раз; кнопки снятия отметки и прочие действия не отображаются.
+    if(!w.imp){
+      const imported=el("button","btn small","Подтвердить импорт");
+      imported.onclick=async()=>{if(w.imp)return;imported.disabled=true;w.imp=true;try{await saveWallet(w);renderList();}catch{w.imp=false;imported.disabled=false;msg(out,"Не удалось сохранить отметку.","err");}};
+      row.append(imported);
+    }
+    const reason=archiveReason(w);
+    if(reason)head.appendChild(el("span","badge todo",reason));
     card.append(head, wl, bl, ad, row, words, out);
     return card;
   }
@@ -738,21 +707,11 @@ async function refreshBalances(list, btn){
   renderList();
   const moved = group.filter(isArch).length - archBefore;
   msg($("m2"), errs ? "Часть данных не загрузилась (сервис не ответил) — показаны последние известные. Попробуйте обновить через минуту."
-    : moved > 0 ? "В архив ушло кошельков: " + moved + " (старше " + ARCH_DAYS + " дней и меньше $" + ARCH_USD + ")."
-    : moved < 0 ? "Из архива вернулось кошельков: " + (-moved) + " — на них $" + ARCH_USD + " или больше." : "", errs ? "err" : "ok");
+    : moved > 0 ? "В архив ушло кошельков: " + moved + " (баланс меньше $" + ARCH_USD + " или возраст от " + ARCH_DAYS + " суток)."
+    : moved < 0 ? "Из архива вернулось кошельков: " + (-moved) + " — им меньше 3 суток, а баланс от $" + ARCH_USD + "." : "", errs ? "err" : "ok");
 }
 $("balBtn").onclick = () => refreshBalances();
 
-function openSafePal(out){
-  let left = false;
-  const onHide = () => { left = true; };
-  document.addEventListener("visibilitychange", onHide, {once:true});
-  window.addEventListener("blur", onHide, {once:true});
-  try { window.location.href = "safepalwallet://"; } catch(e){}
-  setTimeout(() => {
-    if (!left && out) msg(out, "Фраза скопирована, но SafePal не открылся сам — откройте его вручную: «+» → Импорт кошелька → Фраза восстановления → Вставить.", "ok");
-  }, 1500);
-}
 $("q").addEventListener("input", renderList);
 $("qd").addEventListener("change", renderList);
 $("qdClear").onclick = () => { $("qd").value = ""; renderList(); };
@@ -893,6 +852,7 @@ $("gen").onclick = async () => {
     else if (typeof r === "string") parts.push("бот не отправил: " + r);
     msg($("m1"), parts.join(" · ") + ".", saved && typeof r !== "string" ? "ok" : "err");
     syncWatch();
+    if(!balBusy)refreshBalances([w]);
     $("label").value = "";
   } catch(e){ msg($("m1"), "Ошибка: " + e.message, "err"); } finally { $("gen").disabled = !listReady; $("safeTab").disabled=false; $("phantomTab").disabled=false; }
 };
@@ -1054,7 +1014,7 @@ async function start(){
   if(w.join(" ")!=="abandon ".repeat(11)+"about"||SeedDerive.solAddress(w.join(" "))!==SeedDerive.addresses(w.join(" ")).sol||SeedDerive.addresses(w.join(" ")).trx!=="TUEZSdKsoDHQMeZwihtdoBiN46zxhGWYdH")throw Error("самопроверка");
   await loadList();if(!listReady)return;
   await loadNotify();await addSolAtas();renderList();$("gen").disabled=false;
-  await syncWatch();if(wallets.length&&Date.now()-(bal.t||0)>10*60*1000)refreshBalances();
+  await syncWatch();if(selectedWallets().some(w=>!isArch(w)&&Date.now()-(bal.u?.[w.k]||0)>10*60*1000))refreshBalances();
  } catch { $("gen").disabled=true; msg($("m1"),"Ошибка запуска, создание отключено.","err"); }
 }
 start();
