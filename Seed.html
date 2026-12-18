@@ -68,9 +68,6 @@ textarea{font:13px var(--mono);min-height:84px;resize:vertical}
 details summary{cursor:pointer;color:var(--muted);font-size:14px}
 #count{text-transform:none;letter-spacing:0}
 .tools{display:grid;gap:8px}
-.dateq{display:flex;gap:8px;align-items:center}
-.dateq label{font-size:13px;color:var(--muted);display:block}
-.dateq input{flex:1;min-width:0;width:auto;min-height:40px}
 .chips{display:flex;gap:6px;flex-wrap:wrap}
 .chip{border:1px solid var(--line);background:transparent;color:var(--muted);border-radius:99px;padding:5px 12px;font:500 13px var(--sans);cursor:pointer}
 .chip[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:var(--accent-fg)}
@@ -168,11 +165,6 @@ label.watch{font-size:13px}
     </div>
     <div class="tools" id="tools" hidden>
       <input id="q" type="search" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Название, адрес или дата (14.11)">
-      <div class="dateq">
-        <label for="qd">Создан</label>
-        <input id="qd" type="date" aria-label="Дата создания">
-        <button class="btn small" id="qdClear" hidden>Сбросить дату</button>
-      </div>
       <div class="chips" role="group" aria-label="Фильтр">
         <button class="chip" data-f="all" aria-pressed="true">Все</button>
         <button class="chip" data-f="funded" aria-pressed="false">С балансом</button>
@@ -258,7 +250,7 @@ const store = {
     : Promise.resolve(Object.fromEntries(keys.map(k=>[k,localStorage.getItem(k)]))); },
   set(k,v){ return useCloud ? new Promise((ok,no)=>TG.CloudStorage.setItem(k,v,(e,result)=>e||result===false?no(e||Error("storage")):ok()))
     : Promise.resolve(localStorage.setItem(k,v)); },
-  del(k){ return useCloud ? new Promise((ok,no)=>TG.CloudStorage.removeItem(k,(e,result)=>e||result===false?no(e||Error("storage")):ok()))
+  del(k){ if(String(k).startsWith("w_")) return Promise.reject(Error("Удаление кошельков защищено")); return useCloud ? new Promise((ok,no)=>TG.CloudStorage.removeItem(k,(e,result)=>e||result===false?no(e||Error("storage")):ok()))
     : Promise.resolve(localStorage.removeItem(k)); }
 };
 
@@ -325,6 +317,10 @@ async function copyLater(promise, out, ok){
   }
 }
 async function saveWallet(w){
+  if(!w||!/^w_\d+$/.test(w.k)||typeof w.c!=="string"||!w.c.startsWith("SP1:"))throw Error("Некорректная запись кошелька");
+  // Не перезаписываем существующую зашифрованную фразу при конфликте ключей.
+  const previous=(await store.get([w.k]))[w.k];
+  if(previous){ const old=JSON.parse(previous); if(old.c!==w.c)throw Error("Защита кошелька: конфликт записи"); }
   dropAlts(w.a);
   await store.set(w.k, JSON.stringify({kind:kindOf(w),label:w.label, t:w.t, a:w.a, c:w.c, imp:!!w.imp, bt:w.bt || "native", watch:!!w.watch, arch:!!w.arch, keep:!!w.keep}));
 }
@@ -362,12 +358,7 @@ function onDate(w, dq){
   const t = new Date(w.t);
   return (dq.d == null || t.getDate() === dq.d) && t.getMonth() === dq.m && (dq.y == null || t.getFullYear() === dq.y);
 }
-function pickedDate(){
-  const v = $("qd").value; if (!v) return null;
-  const [y, m, d] = v.split("-").map(Number); return {d, m: m - 1, y};
-}
 function matches(w, q){
-  const pd = pickedDate(); if (pd && !onDate(w, pd)) return false;
   if (filter === "todo" && w.imp) return false;
   if (filter === "done" && !w.imp) return false;
   if (filter === "funded"){ const b = bal.w[w.k]; if (!b || !Object.values(b).some(v => v > 0)) return false; }
@@ -411,23 +402,20 @@ function renderList(){
   $("notifyBtcLabel").hidden=activeKind==="phantom"; $("notifyOtherLabel").hidden=activeKind==="phantom"; $("notifyPhantomLabel").hidden=activeKind!=="phantom";
   renderTotal();
   const q = $("q").value.trim();
-  $("qdClear").hidden = !$("qd").value;
   const shown = group.filter(w => matches(w, q));
   const act = shown.filter(w => !isArch(w)), arch = shown.filter(isArch);
   const archAll = group.filter(isArch).length;
   $("count").textContent = group.length ? (done + " из " + group.length + " в "+name + (archAll ? " · в архиве " + archAll : "")) : "";
-  const pdv = $("qd").value ? $("qd").value.split("-").reverse().join(".") : "";
   if(!group.length)box.appendChild(el("p","empty","Пока пусто. Нажмите «Создать кошелёк»."));
-  else if (!act.length && pdv && !q) box.appendChild(el("p","empty", "За " + pdv + " кошельков нет" + (arch.length ? " — смотрите в архиве." : ".")));
   else if (!act.length) box.appendChild(el("p","empty", q ? "Ничего не найдено по «" + q + "»" + (arch.length ? " — смотрите в архиве." : ".") : (archAll && filter === "all" ? "Все кошельки в архиве." : "В этом фильтре кошельков нет.")));
   for (const w of act) box.appendChild(walletCard(w));
   {
-    const d = el("details"); d.id = "archBox"; d.open = archOpen || !!q || !!$("qd").value || (!act.length && arch.length>0);
-    const sm = el("summary", null, "🗄 Архив · " + arch.length);
+    const d = el("details"); d.id = "archBox"; d.open = archOpen || !!q || (!act.length && arch.length>0);
+    const sm = el("summary", null, "🗄 Умный архив · " + arch.length);
     const inner = el("div"); inner.style.cssText = "display:grid;gap:10px";
     const fill = () => {
       if (inner.dataset.ready) return; inner.dataset.ready = "1";
-      inner.appendChild(el("p","arch-note", "Здесь только кошельки с проверенным нулевым балансом. Любые средства, даже меньше $5, возвращают кошелёк в основной список независимо от возраста. Если баланс неизвестен, кошелёк остаётся видимым до проверки. Общая кнопка обновляет также архив."));
+      inner.appendChild(el("p","arch-note", "Архив проверяется автоматически, пока приложение открыто. При появлении средств кошелёк возвращается в основной список независимо от возраста. Неизвестный баланс не считается нулевым."));
       const ab = el("button","btn small","Проверить балансы архива"); ab.id = "archBtn";
       ab.disabled=!archAll; ab.onclick = () => refreshBalances(group.filter(isArch), ab);
       inner.appendChild(ab);
@@ -683,7 +671,24 @@ function balJobs(a){
   ].filter(x => x[1]);
 }
 let balBusy = false;
-async function refreshBalances(list, btn){
+const archiveAttempts = new Map();
+const ARCH_SCAN_INTERVAL=60000, ARCH_RECHECK=300000, ARCH_BATCH=3;
+function archiveCandidates(now=Date.now()){
+  const last=w=>Math.max(bal.u?.[w.k]||0,archiveAttempts.get(w.k)||0);
+  return wallets.filter(w=>!walletHasFunds(w)&&now-last(w)>=ARCH_RECHECK)
+    .sort((a,b)=>last(a)-last(b)||a.t-b.t).slice(0,ARCH_BATCH);
+}
+async function autoArchiveTick(){
+  if(!listReady||document.hidden||balBusy)return;
+  const list=archiveCandidates();
+  if(!list.length)return;
+  await refreshBalances(list,null,true);
+}
+async function archiveLoop(){
+  try{await autoArchiveTick();}catch(e){}
+  finally{setTimeout(archiveLoop,ARCH_SCAN_INTERVAL);}
+}
+async function refreshBalances(list, btn, auto=false){
   if(!Array.isArray(list)){
     // Проверяем и архив: при пополнении кошелёк автоматически вернётся в основной список.
     const group=selectedWallets(); list=group.slice().sort((a,b)=>{
@@ -696,12 +701,16 @@ async function refreshBalances(list, btn){
   if (balBusy || !list.length) return;
   balBusy = true; btn.disabled = true; $("balBtn").disabled = true;
   const group=selectedWallets(); const archBefore = group.filter(isArch).length;
+  const archivedBefore=new Set(list.filter(isArch).map(w=>w.k));
   let errs = 0;
-  try { bal.px = await prices(); bal.pt=Date.now(); } catch(e){ errs++; }
+  if(!auto||!bal.px||Date.now()-(bal.pt||0)>600000){
+    try { bal.px = await prices(); bal.pt=Date.now(); } catch(e){ errs++; }
+  }
   try {
   for (let i = 0; i < list.length; i++){
     const w = list[i], a = w.a;
-    btn.textContent = "Загружаю " + (i+1) + " из " + list.length + "…";
+    archiveAttempts.set(w.k,Date.now());
+    if(!auto)btn.textContent = "Загружаю " + (i+1) + " из " + list.length + "…";
     const jobs = balJobs(a);
     const res = await Promise.allSettled(jobs.map(([, f]) => f()));
     const cur = Object.assign({}, bal.w[w.k] || {}), failed = [];
@@ -720,7 +729,12 @@ async function refreshBalances(list, btn){
   }
   bal.t = Date.now(); saveBal();
   } catch(e) { errs++; } finally { btn.textContent = label; btn.disabled = false; $("balBtn").disabled = false; balBusy = false; }
-  renderList();
+  if(!auto||list.some(w=>kindOf(w)===activeKind))renderList();
+  if(auto){
+    const recovered=list.filter(w=>archivedBefore.has(w.k)&&walletHasFunds(w)).length;
+    if(recovered)msg($("m2"),"Умный архив: поступили средства, возвращено кошельков: "+recovered+".","ok");
+    return;
+  }
   const moved = group.filter(isArch).length - archBefore;
   msg($("m2"), errs ? "Часть данных не загрузилась (сервис не ответил) — показаны последние известные. Попробуйте обновить через минуту."
     : moved > 0 ? "В архив ушло кошельков: " + moved + " (подтверждён нулевой баланс)."
@@ -729,8 +743,6 @@ async function refreshBalances(list, btn){
 $("balBtn").onclick = () => refreshBalances();
 
 $("q").addEventListener("input", renderList);
-$("qd").addEventListener("change", renderList);
-$("qdClear").onclick = () => { $("qd").value = ""; renderList(); };
 document.querySelectorAll(".chip[data-f]").forEach(c => c.onclick = () => {
   filter = c.dataset.f;
   document.querySelectorAll(".chip[data-f]").forEach(x => x.setAttribute("aria-pressed", x === c));
@@ -884,7 +896,7 @@ function switchKind(kind){
  activeKind=kind;lockEpoch++;current=null;
  $("words").replaceChildren();$("words").hidden=true;$("newBox").hidden=true;
  $("dWords").replaceChildren();$("dWords").hidden=true;$("dAddrs").hidden=true;
- $("q").value="";$("qd").value="";$("label").value="";filter="all";archOpen=false;
+ $("q").value="";$("label").value="";filter="all";archOpen=false;
  document.querySelectorAll(".chip[data-f]").forEach(x=>x.setAttribute("aria-pressed",x.dataset.f==="all"));
  $("safeTab").setAttribute("aria-selected",kind==="safepal");$("phantomTab").setAttribute("aria-selected",kind==="phantom");
  const name=kind==="phantom"?"Phantom":"SafePal";
@@ -1031,6 +1043,7 @@ async function start(){
   await loadList();if(!listReady)return;
   await loadNotify();await addSolAtas();renderList();$("gen").disabled=false;
   await syncWatch();if(selectedWallets().some(w=>Date.now()-(bal.u?.[w.k]||0)>10*60*1000))refreshBalances();
+  setTimeout(archiveLoop,30000);
  } catch { $("gen").disabled=true; msg($("m1"),"Ошибка запуска, создание отключено.","err"); }
 }
 start();
