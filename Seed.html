@@ -2,7 +2,7 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src https://telegram.org 'sha256-1PpfNTykxOFPoboSAw0paCatgjwU/Z5sPy9BQUFgF/w=' 'sha256-5t7GLzNCD89wfyvNpqGNhBhtKPzN9f3nl9L2t5Sqyps='; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src https://seed-bot.selivanow72.workers.dev https://api.trongrid.io https://mempool.space https://blockstream.info https://solana-rpc.publicnode.com https://api.mainnet-beta.solana.com https://ethereum-rpc.publicnode.com https://cloudflare-eth.com https://bsc-rpc.publicnode.com https://bsc-dataseed.bnbchain.org https://api.coingecko.com; img-src 'self' data:; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src https://telegram.org 'sha256-1PpfNTykxOFPoboSAw0paCatgjwU/Z5sPy9BQUFgF/w=' 'sha256-YrTbHH5btVvqbJ0Dq2gFLkixIOap2LVK6sXYSAJEXJw='; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src https://seed-bot.selivanow72.workers.dev https://api.trongrid.io https://mempool.space https://blockstream.info https://solana-rpc.publicnode.com https://api.mainnet-beta.solana.com https://ethereum-rpc.publicnode.com https://cloudflare-eth.com https://bsc-rpc.publicnode.com https://bsc-dataseed.bnbchain.org https://api.coingecko.com; img-src 'self' data:; base-uri 'none'; form-action 'none'; object-src 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Seed</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
@@ -113,16 +113,17 @@ label.watch{font-size:13px}
 
   <section>
     <details id="pwBox">
-      <summary><span>🔒 Пароль шифрования</span><span id="pwState" class="pwstate"></span></summary>
+      <summary><span>🔒 Пароль шифрования</span><span id="pwState" class="pwstate">не введён</span></summary>
       <div style="display:grid;gap:12px;margin-top:12px">
         <label>Без этого пароля сохранённые фразы не открыть
-          <input id="pw" type="password" autocomplete="new-password" placeholder="от 12 символов">
+          <input id="pw" type="password" autocomplete="new-password" enterkeyhint="done" placeholder="от 12 символов">
         </label>
         <div class="row">
+          <button id="acceptPw" type="button" class="btn small" disabled>Готово</button>
           <button id="rememberPw" class="btn small" disabled>Запомнить этот пароль</button>
           <button id="forgetPw" class="btn small danger" disabled>Удалить сохранённый пароль</button>
         </div>
-        <p id="rememberStatus" class="msg" role="status">Проверяю защищённое хранилище Telegram…</p>
+        <p id="rememberStatus" class="msg" role="status">Загрузка приложения…</p>
         <div class="row"><button id="backup" class="btn small" disabled>Экспорт обоих списков</button><button id="restore" class="btn small" disabled>Восстановить из копии</button><input id="backupFile" type="file" accept=".json,application/json" hidden></div>
         <p id="backupStatus" class="msg" role="status"></p>
         <p class="note">Пароль запоминается только на этом устройстве. Используйте функцию только на личном телефоне с блокировкой экрана. Храните независимую резервную копию.</p>
@@ -140,7 +141,7 @@ label.watch{font-size:13px}
     <label>Название (пусто = номер по порядку)
       <input id="label" autocomplete="off" placeholder="например: Основной">
     </label>
-    <button class="btn primary" id="gen">Создать кошелёк</button>
+    <button class="btn primary" id="gen" disabled>Создать кошелёк</button>
     <div id="newBox" hidden>
       <div style="display:grid;gap:10px">
         <div class="whead"><strong id="newTitle"></strong><small id="newDate"></small></div>
@@ -245,15 +246,22 @@ function el(tag, cls, txt){ const e = document.createElement(tag); if (cls) e.cl
 
 /* ---------- хранилище: облако Telegram аккаунта, вне Telegram — этот браузер ---------- */
 const useCloud = !!(TG && TG.CloudStorage && TG.isVersionAtLeast && TG.isVersionAtLeast("6.9"));
+function cloudCall(method,...args){
+  return new Promise((ok,no)=>{
+    const timer=setTimeout(()=>no(Error("Telegram CloudStorage timeout")),10000);
+    try{TG.CloudStorage[method](...args,(e,result)=>{clearTimeout(timer);if(e||result===false)no(e||Error("storage"));else ok(result);});}
+    catch(e){clearTimeout(timer);no(e);}
+  });
+}
 const store = {
-  keys(){ return useCloud ? new Promise((ok,no)=>TG.CloudStorage.getKeys((e,k)=>e?no(e):ok(k||[])))
+  keys(){ return useCloud ? cloudCall("getKeys").then(k=>{if(!Array.isArray(k))throw Error("storage");return k;})
     : Promise.resolve(Object.keys(localStorage).filter(k=>k.startsWith("w_"))); },
   get(keys){ if (!keys.length) return Promise.resolve({});
-    return useCloud ? new Promise((ok,no)=>TG.CloudStorage.getItems(keys,(e,v)=>e?no(e):ok(v||{})))
+    return useCloud ? cloudCall("getItems",keys).then(v=>{if(!v||typeof v!=="object")throw Error("storage");return v;})
     : Promise.resolve(Object.fromEntries(keys.map(k=>[k,localStorage.getItem(k)]))); },
-  set(k,v){ return useCloud ? new Promise((ok,no)=>TG.CloudStorage.setItem(k,v,(e,result)=>e||result===false?no(e||Error("storage")):ok()))
+  set(k,v){ return useCloud ? cloudCall("setItem",k,v)
     : Promise.resolve(localStorage.setItem(k,v)); },
-  del(k){ if(String(k).startsWith("w_")) return Promise.reject(Error("Удаление кошельков защищено")); return useCloud ? new Promise((ok,no)=>TG.CloudStorage.removeItem(k,(e,result)=>e||result===false?no(e||Error("storage")):ok()))
+  del(k){ if(String(k).startsWith("w_")) return Promise.reject(Error("Удаление кошельков защищено")); return useCloud ? cloudCall("removeItem",k)
     : Promise.resolve(localStorage.removeItem(k)); }
 };
 
@@ -950,19 +958,23 @@ $("phantomTab").onclick=()=>switchKind("phantom");
 // плашка пароля свёрнута; открывается по нажатию или сама, когда пароль нужен
 function askPw(){ $("pwBox").open = true; $("pwBox").scrollIntoView({behavior:"smooth", block:"start"}); setTimeout(() => $("pw").focus(), 250); }
 const secureKey = "seed_password_v1";
-const secureStore = TG && TG.isVersionAtLeast && TG.isVersionAtLeast("9.0") && TG.SecureStorage &&
-  typeof TG.SecureStorage.getItem==="function" && typeof TG.SecureStorage.setItem==="function" && typeof TG.SecureStorage.removeItem==="function" ? TG.SecureStorage : null;
+let secureStore=null;
+try{
+  if(TG&&TG.isVersionAtLeast&&TG.isVersionAtLeast("9.0")&&TG.SecureStorage&&
+    ["getItem","setItem","removeItem"].every(k=>typeof TG.SecureStorage[k]==="function"))secureStore=TG.SecureStorage;
+}catch(e){}
 let remembered=false, currentRemembered=false, secureBusy=false, secureReadEpoch=0, inputRevision=0;
 function pwState(){
  const v=$("pw").value,e=$("pwState");
  e.textContent=v?(currentRemembered?"✓ запомнен":"✓ введён"):(remembered?"сохранён · загрузка":"не введён");
  e.className="pwstate "+(v?"ok":"no");
+ $("acceptPw").disabled=!v;
  $("rememberPw").disabled=!secureStore||secureBusy||!v;
  $("forgetPw").disabled=!secureStore||secureBusy;
 }
 function secureCall(method,...args){
  return new Promise((resolve,reject)=>{
-  const timer=setTimeout(()=>reject(Error("timeout")),10000);
+  const timer=setTimeout(()=>reject(Error("timeout")),method==="getItem"?5000:10000);
   try{secureStore[method](...args,(err,value)=>{clearTimeout(timer);if(err)reject(err);else resolve(value);});}
   catch(e){clearTimeout(timer);reject(e);}
  });
@@ -971,7 +983,7 @@ function secureStatus(text,cls){ msg($("rememberStatus"),text,cls); }
 async function restoreRemembered(){
  if(!secureStore||secureBusy||document.hidden||$("pw").value)return;
  const epoch=++secureReadEpoch, revision=inputRevision;
- secureBusy=true;pwState();
+ secureBusy=true;pwState();secureStatus("Проверяю защищённое хранилище Telegram…","");
  try{
   const value=await secureCall("getItem",secureKey);
   remembered=typeof value==="string"&&value.length>0;
@@ -979,11 +991,21 @@ async function restoreRemembered(){
    $("pw").value=value; currentRemembered=true;
    secureStatus("Пароль автоматически восстановлен из защищённого хранилища.","ok");
    if(listReady)migrateEvm();
-  } else if(!remembered)secureStatus("Введите пароль один раз, затем нажмите «Запомнить этот пароль».","");
- }catch{secureStatus("Не удалось прочитать защищённое хранилище. Введите пароль вручную или обновите Telegram.","err");}
+  } else if(!remembered&&!$("pw").value)secureStatus("Введите пароль один раз, затем нажмите «Запомнить этот пароль».","");
+ }catch{secureStatus($("pw").value?"Пароль введён вручную. Запоминание недоступно — можно продолжать работу.":"Не удалось прочитать защищённое хранилище. Введите пароль вручную.","err");}
  finally{secureBusy=false;pwState();if(remembered&&epoch!==secureReadEpoch&&!document.hidden&&!$("pw").value)restoreRemembered();}
 }
-$("pw").addEventListener("input",()=>{inputRevision++;currentRemembered=false;pwState();});
+$("pw").addEventListener("input",()=>{
+ inputRevision++;currentRemembered=false;pwState();
+ if($("pw").value)secureStatus("Пароль введён. При открытии фразы он будет проверен.","ok");
+});
+function acceptPw(){
+ if(!$("pw").value)return;
+ pwState();$("pwBox").open=false;
+ if(listReady)migrateEvm();
+}
+$("acceptPw").onclick=acceptPw;
+$("pw").addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();acceptPw();}});
 $("rememberPw").onclick=async()=>{
  if(!secureStore||secureBusy||!$("pw").value)return;
  const value=$("pw").value;secureBusy=true;pwState();
