@@ -100,6 +100,9 @@ progress{width:100%;height:6px;accent-color:var(--accent)}
 a.bal{text-decoration:none;cursor:pointer}
 .bal.stale{color:var(--warn);border-color:var(--warn);border-style:dashed}
 .bal-note{flex-basis:100%;color:var(--warn);font-size:12px}
+.bal-status{flex-basis:100%;font-size:12px;font-weight:600;color:var(--muted)}
+.bal-status.ok{color:var(--ok)}
+.bal-status.warn{color:var(--warn)}
 .more-btn{justify-self:start}
 .more-addrs{display:grid;gap:6px}
 label.watch{font-size:13px}
@@ -525,7 +528,7 @@ async function tronUsdtOnChain(addr){
   const c = await tronGet("https://api.trongrid.io/wallet/triggerconstantcontract", {method:"POST", headers:{"Content-Type":"text/plain"},
     body: JSON.stringify({visible:true, owner_address: addr, contract_address: USDT_TRC20, function_selector: "balanceOf(address)", parameter: tronHex20(addr).padStart(64, "0")})});
   const h = c && Array.isArray(c.constant_result) && c.constant_result[0];
-  if (!(c && c.result && c.result.result) || typeof h !== "string" || !/^[0-9a-f]*$/i.test(h)) throw new Error("tron");
+  if (!(c && c.result && c.result.result) || typeof h !== "string" || !/^[0-9a-f]{64}$/i.test(h)) throw new Error("tron");
   return h ? Number(BigInt("0x" + h)) / 1e6 : 0;
 }
 // TRON: сначала через свой сервер (бот) — он спрашивает узел сети напрямую: точные цифры, без отказов браузеру
@@ -542,9 +545,11 @@ async function balTron(addr){
   const v = await tronViaServer(addr);
   if (v) return v;
   const j = await tronGet("https://api.trongrid.io/v1/accounts/" + addr);
-  if (!j || j.success === false || !Array.isArray(j.data)) throw new Error("tron");
+  if (!j || j.success !== true || !Array.isArray(j.data)) throw new Error("tron");
   if (!j.data.length) return {usdt: await tronUsdtOnChain(addr), trx:0};
-  const d = j.data[0]; let usdt = 0;
+  const d = j.data[0];
+  if(!d||typeof d.address!=="string"||!d.address||("balance" in d&&(!Number.isFinite(d.balance)||d.balance<0)))throw Error("tron account");
+  let usdt = 0;
   for (const o of (d.trc20 || [])) if (o[USDT_TRC20] != null) usdt = Number(o[USDT_TRC20]) / 1e6;
   usdt = await tronUsdtOnChain(addr);       // сверка с сетью
   return {usdt, trx: (d.balance || 0) / 1e6};
@@ -564,13 +569,15 @@ async function balSol(a){
   if (!j.result || !Array.isArray(j.result.value)) throw new Error("rpc");
   const v = j.result.value;
   const tok = acc => {
-    if (!acc || !acc.data) return 0;
+    if (acc===null) return 0;
+    if(!acc||!Array.isArray(acc.data)||typeof acc.data[0]!=="string"||acc.data[1]!=="base64")throw Error("token account");
     const b = Uint8Array.from(atob(acc.data[0]), c => c.charCodeAt(0));
     if (b.length < 72) throw Error("token account");
     let n = 0n; for (let i = 7; i >= 0; i--) n = (n << 8n) | BigInt(b[64 + i]);
     return Number(n) / 1e6;
   };
-  const result={sol: v[0] ? v[0].lamports / 1e9 : 0};
+  if(v[0]!==null&&(!v[0]||!Number.isFinite(v[0].lamports)||v[0].lamports<0))throw Error("sol account");
+  const result={sol: v[0]===null ? 0 : v[0].lamports / 1e9};
   if (a.solUsdt) result.usdtS=tok(v[keys.indexOf(a.solUsdt)]);
   if (a.solUsdc) result.usdcS=tok(v[keys.indexOf(a.solUsdc)]);
   return result;
@@ -604,17 +611,31 @@ async function prices(){
   return px;
 }
 function usdOf(b){
-  if (!b || !bal.px) return null;
+  if (!b || !Object.values(b).some(v=>Number.isFinite(v)&&v>=0)) return null;
   let s = 0;
-  for (const [k, v] of Object.entries(b)) if (typeof v === "number" && v !== 0) { const p=bal.px[k] ?? (STABLE.includes(k)?1:null); if (!(p>0)) return null; s+=v*p; }
+  for (const [k, v] of Object.entries(b)) if (typeof v === "number" && v !== 0) { const p=bal.px?.[k] ?? (STABLE.includes(k)?1:null); if (!(p>0)) return null; s+=v*p; }
   return s;
 }
+const expectedNets=w=>kindOf(w)==="phantom"?["sol"]:["tron","btc","sol","eth","bsc"];
 function completeAmounts(w){
- const b=bal.w[w.k], a=w.a||{}, nets=kindOf(w)==="phantom"?["sol"]:["tron","btc","sol","eth","bsc"];
- return !!(b&&bal.u?.[w.k]&&Date.now()-bal.u[w.k]<864e5&&!(bal.f?.[w.k]||[]).length&&a.solUsdt&&a.solUsdc&&
+ const b=bal.w[w.k], a=w.a||{}, nets=expectedNets(w);
+ return !!(b&&bal.verified?.[w.k]&&bal.u?.[w.k]&&Date.now()-bal.u[w.k]<864e5&&!(bal.f?.[w.k]||[]).length&&a.solUsdt&&a.solUsdc&&
   nets.every(n=>a[NET[n].addr]&&NET[n].keys.every(k=>Number.isFinite(b[k])&&b[k]>=0)));
 }
-function completeBalance(w){return completeAmounts(w)&&Date.now()-(bal.pt||0)<864e5&&usdOf(bal.w[w.k])!==null;}
+function completeBalance(w){return completeAmounts(w)&&(!walletHasFunds(w)||Date.now()-(bal.pt||0)<864e5&&usdOf(bal.w[w.k])!==null);}
+function balanceState(w){
+  if((bal.f?.[w.k]||[]).length)return "error";
+  if(completeAmounts(w))return walletHasFunds(w)?"funded":"zero";
+  if(bal.u?.[w.k]||bal.w[w.k]&&Object.keys(bal.w[w.k]).length)return "stale";
+  return "unknown";
+}
+const checkTime=t=>new Date(t).toLocaleString("ru-RU",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"});
+function statusText(w){
+  const state=balanceState(w);
+  const title={error:"⚠ Ошибка получения баланса",funded:"● Баланс проверен",zero:"✓ Нулевой баланс подтверждён",stale:"⚠ Требуется повторная проверка",unknown:"○ Баланс ещё не проверен"}[state];
+  const t=bal.u?.[w.k];
+  return title+(t?" · "+(state==="zero"||state==="funded"?"Проверено: ":"Последняя успешная: ")+checkTime(t):"");
+}
 const fmtUsd = v => "$" + v.toLocaleString("ru-RU", {minimumFractionDigits:2, maximumFractionDigits:2});
 function fmtAmt(v, d){ if (typeof v !== "number") return "?"; if (v === 0) return "0"; return v.toLocaleString("ru-RU", {maximumFractionDigits:d}); }
 function renderTotal(){
@@ -622,8 +643,12 @@ function renderTotal(){
   $("balbar").hidden = !group.length;
   let sum = 0, any = false, partial = false;
   for (const w of group){ const u = usdOf(bal.w[w.k]); if (u != null){ sum += u; any = true; } if (!completeBalance(w) || u==null) partial=true; }
-  $("total").textContent = any ? (partial ? "≈ " : "") + fmtUsd(sum) : "—";
-  const times=group.map(w=>bal.u?.[w.k]||0).filter(Boolean); $("balTime").textContent=times.length?"Последняя успешная проверка "+new Date(Math.max(...times)).toLocaleString("ru-RU",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"}):"Балансы ещё не загружались";
+  $("total").textContent = any && (!partial||sum>0) ? (partial ? "≈ " : "") + fmtCoinUsd(sum) : "—";
+  const times=group.map(w=>bal.u?.[w.k]||0).filter(Boolean);
+  const errors=group.filter(w=>balanceState(w)==="error").length;
+  const unknown=group.filter(w=>["stale","unknown"].includes(balanceState(w))).length;
+  const info=errors||unknown?[errors?"Ошибок: "+errors:"",unknown?"Требуют проверки: "+unknown:""].filter(Boolean).join(" · "):partial?"Курс не обновлён":"";
+  $("balTime").textContent=(info?info+" · ":"")+(times.length?"Последняя успешная проверка "+checkTime(Math.max(...times)):"Балансы ещё не загружались");
 }
 // всегда показываем основные монеты, остальные — только если на них что-то есть
 const CHIPS_MAIN = [["usdt","USDT TRC20",2], ["trx","TRX",2], ["btc","BTC",8], ["sol","SOL",4]];
@@ -635,24 +660,30 @@ function fmtCoinUsd(v){ return v > 0 && v < 0.01 ? "<$0,01" : fmtUsd(v); }
 function openExplorer(url){ if (TG && TG.openLink) TG.openLink(url); else window.open(url, "_blank"); }
 function balChips(w){
   const b = bal.w[w.k], box = el("div","bals");
-  if (!b){ box.appendChild(el("span","bal","Баланс: нажмите «Обновить балансы»")); return box; }
+  const state=balanceState(w), verified=state==="zero"||state==="funded";
   const failed = (bal.f && bal.f[w.k]) || [];
   const staleSum = !completeBalance(w);
   const u = usdOf(b);
-  box.appendChild(el("span","bal total" + (staleSum ? " stale" : ""), u != null ? (staleSum ? "≈ " : "") + fmtUsd(u) : "—"));
+  box.appendChild(el("span","bal-status "+(verified?"ok":state==="unknown"?"":"warn"),statusText(w)));
+  box.appendChild(el("span","bal total" + (staleSum ? " stale" : ""), u != null && (verified||u>0) ? (staleSum ? "≈ " : "") + fmtCoinUsd(u) : "—"));
+  if(!b||!Object.keys(b).length){
+    if(failed.length)box.appendChild(el("span","bal-note","Нет данных: "+failed.map(x=>x.toUpperCase()).join(", ")));
+    return box;
+  }
   const phantom=kindOf(w)==="phantom";
   const chips=phantom?[["sol","SOL",6],["usdtS","USDT",6],["usdcS","USDC",6]]:CHIPS_MAIN.concat(CHIPS_MORE);
   for (const [k, n, d] of chips){
-    const v = b[k]; if (!phantom&&!(v > 0)) continue;
-    const p = pxOf(k), net = netOf(k), old = failed.includes(net);
+    const v = b[k], p = pxOf(k), net = netOf(k), old = failed.includes(net)||state==="stale";
+    if (!phantom&&!(v > 0)&&!failed.includes(net)) continue;
+    const known=Number.isFinite(v)&&v>=0&&(!old||v>0);
     // нажатие — адрес в обозревателе сети: там видно, что на нём на самом деле
-    const c = el("a", "bal pos" + (old ? " stale" : ""), (old ? "⚠ " : "") + n + " " + (phantom?(Number.isFinite(v)?fmtAmt(v,d)+(v>0&&p!=null?" ("+fmtCoinUsd(v*p)+")":""):"—"):(p != null ? fmtCoinUsd(v * p) : fmtAmt(v, d))));
+    const c = el("a", "bal pos" + (old ? " stale" : ""), (old ? "⚠ " : "") + n + " " + (!known?"—":phantom?fmtAmt(v,d)+(v>0&&p!=null?" ("+fmtCoinUsd(v*p)+")":""):(p != null ? fmtCoinUsd(v * p) : fmtAmt(v, d))));
     const addr = net && w.a[NET[net].addr];
     if (addr){ c.href = NET[net].url + addr; c.onclick = (e) => { e.preventDefault(); openExplorer(c.href); }; }
-    c.title = fmtAmt(v, d) + " " + n + (old ? " — не обновилось, показано старое значение" : "") + " · открыть в обозревателе";
+    c.title = (known?fmtAmt(v,d)+" "+n:"Нет подтверждённых данных") + (old ? " — не обновилось" : "") + " · открыть в обозревателе";
     box.appendChild(c);
   }
-  if (failed.length) box.appendChild(el("span","bal-note", "⚠ Не обновилось (" + failed.map(x => x.toUpperCase()).join(", ") + ") — сервис не ответил, показано последнее известное. Нажмите «Обновить балансы» ещё раз или на монету — откроется обозреватель."));
+  if (failed.length) box.appendChild(el("span","bal-note", "Не обновилось: " + failed.map(x => x.toUpperCase()).join(", ") + ". Положительные старые значения отмечены ⚠. Нажмите «Обновить балансы» или откройте обозреватель."));
   return box;
 }
 // сети: какие монеты приходят одним запросом и где адрес посмотреть в обозревателе
@@ -674,7 +705,7 @@ let balBusy = false;
 const archiveAttempts = new Map();
 const ARCH_SCAN_INTERVAL=60000, ARCH_RECHECK=300000, ARCH_BATCH=3;
 function archiveCandidates(now=Date.now()){
-  const last=w=>Math.max(bal.u?.[w.k]||0,archiveAttempts.get(w.k)||0);
+  const last=w=>Math.max(bal.verified?.[w.k]?(bal.u?.[w.k]||0):0,archiveAttempts.get(w.k)||0);
   return wallets.filter(w=>!walletHasFunds(w)&&now-last(w)>=ARCH_RECHECK)
     .sort((a,b)=>last(a)-last(b)||a.t-b.t).slice(0,ARCH_BATCH);
 }
@@ -711,18 +742,25 @@ async function refreshBalances(list, btn, auto=false){
     const w = list[i], a = w.a;
     archiveAttempts.set(w.k,Date.now());
     if(!auto)btn.textContent = "Загружаю " + (i+1) + " из " + list.length + "…";
-    const jobs = balJobs(a);
-    const res = await Promise.allSettled(jobs.map(([, f]) => f()));
-    const cur = Object.assign({}, bal.w[w.k] || {}), failed = [];
+    const jobs = balJobs(a).filter(([n])=>expectedNets(w).includes(n));
+    const validate=async(n,f)=>{
+      const value=await f();
+      if(!value||!NET[n].keys.every(k=>Number.isFinite(value[k])&&value[k]>=0))throw Error("Incomplete balance: "+n);
+      return Object.fromEntries(NET[n].keys.map(k=>[k,value[k]]));
+    };
+    const res = await Promise.allSettled(jobs.map(([n, f]) => validate(n,f)));
+    const cur = Object.assign({}, bal.w[w.k] || {}), failed = expectedNets(w).filter(n=>!jobs.some(([k])=>k===n));
+    errs+=failed.length;
     for (let j = 0; j < jobs.length; j++){
       let r = res[j];
       // сервис не ответил (часто — «слишком много запросов») — ещё одна попытка через пару секунд
-      if (r.status !== "fulfilled"){ await sleep(1500); try { r = {status:"fulfilled", value: await jobs[j][1]()}; } catch(e){} }
+      if (r.status !== "fulfilled"){ await sleep(1500); try { r = {status:"fulfilled", value: await validate(...jobs[j])}; } catch(e){} }
       if (r.status === "fulfilled") Object.assign(cur, r.value);
       else { failed.push(jobs[j][0]); errs++; }
     }
     if (!wallets.some(x=>x.k===w.k)) continue;
-    bal.w[w.k] = cur; bal.u=bal.u||{}; if (!failed.length) bal.u[w.k]=Date.now();
+    bal.w[w.k] = cur; bal.u=bal.u||{}; bal.verified=bal.verified||{};
+    if (!failed.length){bal.u[w.k]=Date.now();bal.verified[w.k]=true;}
     bal.f = bal.f || {};
     if (failed.length) bal.f[w.k] = failed; else delete bal.f[w.k];
     if (i < list.length - 1) await sleep(350);
@@ -903,7 +941,7 @@ function switchKind(kind){
  $("hn").textContent="Новый кошелёк "+name;$("walletHeading").textContent="Мои кошельки "+name;
  $("label").placeholder=kind==="phantom"?"например: Phantom 1":"например: Основной";
  msg($("m1"),"");msg($("m2"),"");msg($("m3"),"");
- if(listReady){renderList();if(!balBusy&&selectedWallets().some(w=>Date.now()-(bal.u?.[w.k]||0)>600000))refreshBalances();}
+ if(listReady){renderList();if(!balBusy&&selectedWallets().some(w=>!bal.verified?.[w.k]||Date.now()-(bal.u?.[w.k]||0)>600000))refreshBalances();}
 }
 $("safeTab").onclick=()=>switchKind("safepal");
 $("phantomTab").onclick=()=>switchKind("phantom");
@@ -1042,7 +1080,7 @@ async function start(){
   if(w.join(" ")!=="abandon ".repeat(11)+"about"||SeedDerive.solAddress(w.join(" "))!==SeedDerive.addresses(w.join(" ")).sol||SeedDerive.addresses(w.join(" ")).trx!=="TUEZSdKsoDHQMeZwihtdoBiN46zxhGWYdH")throw Error("самопроверка");
   await loadList();if(!listReady)return;
   await loadNotify();await addSolAtas();renderList();$("gen").disabled=false;
-  await syncWatch();if(selectedWallets().some(w=>Date.now()-(bal.u?.[w.k]||0)>10*60*1000))refreshBalances();
+  await syncWatch();if(selectedWallets().some(w=>!bal.verified?.[w.k]||Date.now()-(bal.u?.[w.k]||0)>10*60*1000))refreshBalances();
   setTimeout(archiveLoop,30000);
  } catch { $("gen").disabled=true; msg($("m1"),"Ошибка запуска, создание отключено.","err"); }
 }
