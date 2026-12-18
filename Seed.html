@@ -2,7 +2,8 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src https://telegram.org 'sha256-1PpfNTykxOFPoboSAw0paCatgjwU/Z5sPy9BQUFgF/w=' 'sha256-sGJRwDx6bWbyjM6iRxlS65XdaOiSsQgJJQVbp/cWiLQ='; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src https://seed-bot.selivanow72.workers.dev https://api.trongrid.io https://mempool.space https://blockstream.info https://solana-rpc.publicnode.com https://api.mainnet-beta.solana.com https://ethereum-rpc.publicnode.com https://cloudflare-eth.com https://bsc-rpc.publicnode.com https://bsc-dataseed.bnbchain.org https://api.coingecko.com; img-src 'self' data:; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src https://telegram.org/js/telegram-web-app.js 'sha256-1PpfNTykxOFPoboSAw0paCatgjwU/Z5sPy9BQUFgF/w=' 'sha256-YCfw+E31+YqLJb4mJWPJNHItyVh676bLujH+VRLCFv8='; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src https://seed-bot.selivanow72.workers.dev https://api.trongrid.io https://mempool.space https://blockstream.info https://solana-rpc.publicnode.com https://api.mainnet-beta.solana.com https://ethereum-rpc.publicnode.com https://cloudflare-eth.com https://bsc-rpc.publicnode.com https://bsc-dataseed.bnbchain.org https://api.coingecko.com; img-src 'self' data:; base-uri 'none'; form-action 'none'; object-src 'none'; script-src-attr 'none'; frame-src 'none'; worker-src 'none'; manifest-src 'none'">
+<meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Seed</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
@@ -125,6 +126,18 @@ label.watch{font-size:13px}
         </div>
         <p id="rememberStatus" class="msg" role="status">Загрузка приложения…</p>
         <div class="row"><button id="backup" class="btn small" disabled>Экспорт обоих списков</button><button id="restore" class="btn small" disabled>Восстановить из копии</button><input id="backupFile" type="file" accept=".json,application/json" hidden></div>
+        <div id="backupConfirm" hidden style="display:grid;gap:8px">
+          <label>Подтвердите пароль выбранного кошелька
+            <select id="backupVerifyWallet" aria-label="Кошелёк для подтверждения"></select>
+            <input id="backupConfirmPw" type="password" autocomplete="off" placeholder="Введите пароль заново">
+          </label>
+          <div class="row"><button id="backupApprove" type="button" class="btn small">Подтвердить экспорт</button><button id="backupCancel" type="button" class="btn small">Отмена</button></div>
+        </div>
+        <div id="backupReady" hidden style="display:grid;gap:8px">
+          <p class="note">Сохраните зашифрованную копию в локальные «Файлы». Не отправляйте её в чаты или незнакомые сервисы.</p>
+          <div class="row"><button id="backupSave" type="button" class="btn small">Сохранить файл</button><button id="backupCopy" type="button" class="btn small">Копировать JSON</button><button id="backupClose" type="button" class="btn small">Закрыть</button></div>
+          <textarea id="backupText" rows="5" readonly hidden aria-label="Зашифрованная резервная копия"></textarea>
+        </div>
         <p id="backupStatus" class="msg" role="status"></p>
         <p class="note">Пароль запоминается только на этом устройстве. Используйте функцию только на личном телефоне с блокировкой экрана. Храните независимую резервную копию.</p>
       </div>
@@ -233,6 +246,7 @@ const UID = TG && TG.initDataUnsafe && TG.initDataUnsafe.user ? "_" + TG.initDat
 const LS_PW = "seed_pw" + UID;
 let lockEpoch=0;
 let current = null, currentW = null, wallets = [], listReady = false;
+let exportEpoch=0, exportBusy=false, preparedBackup=null, backupExpire=null;
 let activeKind="safepal";
 const kindOf=w=>w?.kind==="phantom"?"phantom":"safepal";
 const kindName=w=>kindOf(w)==="phantom"?"Phantom":"SafePal";
@@ -405,7 +419,19 @@ async function copyText(t, out, ok){
   try { await navigator.clipboard.writeText(t); msg(out, ok, "ok"); return true; }
   catch(e){ msg(out, "Не удалось скопировать автоматически. Выделите текст и скопируйте вручную.", "err"); return false; }
 }
-function renderWords(box, words){ box.innerHTML = ""; for (const w of words) box.appendChild(el("span", null, w)); box.hidden = false; }
+const PHRASE_VISIBLE_MS=15000;
+const phraseTimers=new Map();
+function hideWords(box){
+ const entry=phraseTimers.get(box);if(entry){clearTimeout(entry.timer);phraseTimers.delete(box);}
+ box.replaceChildren();box.hidden=true;
+ if(entry?.onHide)entry.onHide();
+}
+function renderWords(box,words,onHide){
+ hideWords(box);
+ for(const w of words)box.appendChild(el("span",null,w));box.hidden=false;
+ phraseTimers.set(box,{timer:setTimeout(()=>hideWords(box),PHRASE_VISIBLE_MS),onHide});
+}
+function hideAllPhrases(){for(const box of [...phraseTimers.keys()])hideWords(box);}
 function addrRow(a, k, name, out){
   const r = el("div","addr"); const b = el("button", null, "Копировать");
   b.onclick = () => copyText(a[k], out, name + ": адрес скопирован.");
@@ -428,7 +454,7 @@ const fmtDate = ts => new Date(ts).toLocaleString("ru-RU", {day:"2-digit", month
 function renderList(){
   migrateArchiveState();
   const group=selectedWallets(), name=activeKind==="phantom"?"Phantom":"SafePal";
-  const box = $("list"); box.innerHTML = "";
+  const box = $("list"); for(const p of [...phraseTimers.keys()])if(box.contains?.(p))hideWords(p); box.innerHTML = "";
   const done = group.filter(w => w.imp).length;
   $("count").textContent = group.length ? (done + " из " + group.length + " в "+name) : "";
   $("tools").hidden = group.length < 2;
@@ -503,16 +529,16 @@ function walletCard(w){
     const row = el("div","row");
     const show = el("button","btn small","Показать фразу");
     show.onclick = async () => {
-      if (!words.hidden){ words.replaceChildren(); words.hidden = true; show.textContent = "Показать фразу"; return; }
+      if (!words.hidden){ hideWords(words); show.textContent = "Показать фразу"; return; }
       const pw = $("pw").value, epoch=lockEpoch;
       if (!pw){ msg(out, "Введите пароль в блоке «Пароль шифрования» вверху.", "err"); askPw(); return; }
       show.disabled = true; msg(out, "Расшифровываю…");
-      try { const ws = await decrypt(w.c, pw); if(epoch!==lockEpoch){show.disabled=false;return;} renderWords(words, ws); show.textContent = "Скрыть фразу"; msg(out, ""); }
+      try { const ws = await decrypt(w.c, pw); if(epoch!==lockEpoch){show.disabled=false;return;} renderWords(words, ws,()=>{show.textContent="Показать фразу";}); show.textContent = "Скрыть фразу"; msg(out, ""); }
       catch(e){ msg(out, "Пароль не подходит к этому кошельку.", "err"); }
       show.disabled = false;
     };
     const needPw = () => { if (!$("pw").value){ msg(out, "Введите пароль в блоке «Пароль шифрования» вверху.", "err"); askPw(); return true; } return false; };
-    const phrase = () => decrypt(w.c, $("pw").value).then(ws => ws.join(" "));
+    const phrase = () => {const epoch=lockEpoch;return decrypt(w.c,$("pw").value).then(ws=>{if(epoch!==lockEpoch||document.hidden)throw Error("locked");return ws.join(" ");});};
     const cp = el("button","btn small","Копировать фразу");
     // скопировали фразу — считаем, что кошелёк импортирован в SafePal
     cp.onclick = async () => {
@@ -893,7 +919,7 @@ function syncWatch(){
     try {
       const j=await getJSON(WORKER_URL.replace(/\/$/,"")+"/watch",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({initData:TG.initData,notifyBtc,notifyOther,notifyPhantom,wallets:wallets.map(w=>Object.assign({label:w.label,t:w.t,kind:kindOf(w),watch:!!w.watch},pickAddr(w.a)))})});
       if(!j.ok) throw Error(j.error||"sync"); return true;
-    } catch { msg($("m2"),"Сервер не подтвердил синхронизацию. Откройте приложение заново и проверьте настройки.","err"); return false; }
+    } catch(e) { msg($("m2"),String(e?.message).includes("HTTP 403")?"Сервер не разрешил синхронизацию. Проверьте Telegram ID в списке доступа или заново откройте Seed. Локальные кошельки не удалены.":"Сервер не подтвердил синхронизацию. Откройте приложение заново и проверьте настройки.","err"); return false; }
   };
   syncTail=syncTail.then(run,run); return syncTail;
 }
@@ -983,7 +1009,7 @@ $("gen").onclick = async () => {
     const epoch=lockEpoch; const {w, words} = await makeWallet(label, pw,kind);
     current = epoch===lockEpoch?words:null; currentW = w;
     $("newTitle").textContent = label; $("newDate").textContent = fmtDate(w.t);
-    if(current)renderWords($("words"),words);else{$("words").replaceChildren();$("words").hidden=true;} $("words").classList.remove("blur"); $("hide").textContent = current?"Скрыть":"Показать";
+    if(current)renderWords($("words"),words,()=>{current=null;$("hide").textContent="Показать";});else{hideWords($("words"));} $("words").classList.remove("blur"); $("hide").textContent = current?"Скрыть":"Показать";
     renderAddrs($("addrs"), w.a, $("m1"));
     $("newBox").hidden = false;
     let saved = false;
@@ -999,16 +1025,24 @@ $("gen").onclick = async () => {
     $("label").value = "";
   } catch(e){ msg($("m1"), "Ошибка: " + e.message, "err"); } finally { $("gen").disabled = !listReady; $("safeTab").disabled=false; $("phantomTab").disabled=false; }
 };
-$("hide").onclick = () => { const box=$("words"); if (!box.hidden) { box.replaceChildren(); box.hidden=true; $("hide").textContent="Показать"; } else if(current) { renderWords(box,current); $("hide").textContent="Скрыть"; } };
+$("hide").onclick = async () => {
+ const box=$("words");if(!box.hidden){hideWords(box);return;}
+ const w=currentW,pw=$("pw").value,epoch=lockEpoch;
+ if(!w)return;if(!pw){askPw();return;}
+ try{
+  const words=await decrypt(w.c,pw);if(epoch!==lockEpoch||document.hidden||currentW!==w)return;
+  renderWords(box,words,()=>{current=null;$("hide").textContent="Показать";});current=words;$("hide").textContent="Скрыть";
+ }catch{msg($("m1"),"Пароль не подходит к кошельку.","err");}
+};
 $("copy").onclick = async () => {
-  if (!current) return;
-  await copyText(current.join(" "), $("m1"), "Фраза скопирована. Вставьте в "+kindName(currentW)+" → Импорт кошелька и сверьте адрес.");
-  // Импорт отмечается только вручную после проверки в SafePal.
+ const w=currentW,pw=$("pw").value,epoch=lockEpoch;
+ if(!w)return;if(!pw){askPw();return;}
+ await copyLater(decrypt(w.c,pw).then(ws=>{if(epoch!==lockEpoch||document.hidden||currentW!==w)throw Error("locked");return ws.join(" ");}),$("m1"),"Фраза скопирована. Вставьте в "+kindName(w)+" → Импорт кошелька и сверьте адрес.");
 };
 
 function switchKind(kind){
  if(kind===activeKind||!["safepal","phantom"].includes(kind))return;
- activeKind=kind;lockEpoch++;current=null;
+ activeKind=kind;lockEpoch++;current=null;hideAllPhrases();cancelBackupConfirm();
  $("words").replaceChildren();$("words").hidden=true;$("newBox").hidden=true;
  $("dWords").replaceChildren();$("dWords").hidden=true;$("dAddrs").hidden=true;
  $("q").value="";$("label").value="";filter="all";archOpen=false;checkOpen=false;
@@ -1098,7 +1132,7 @@ pwState();
 if(!secureStore)secureStatus("Защищённое запоминание доступно в Telegram с API 9.0+. Обновите Telegram и откройте приложение внутри него. В обычном браузере пароль не сохраняется.","err");
 else restoreRemembered();
 function lockSecrets(){
- lockEpoch++; secureReadEpoch++; currentRemembered=false; $("pw").value=""; pwState(); current=null; if(currentW&&wallets.some(w=>w.k===currentW.k))currentW=null;
+ lockEpoch++; secureReadEpoch++; hideAllPhrases(); cancelBackupConfirm(); currentRemembered=false; $("pw").value=""; pwState(); current=null; if(currentW&&wallets.some(w=>w.k===currentW.k))currentW=null;
  for(const id of ["words","dWords"]) { $(id).replaceChildren(); $(id).hidden=true; }
  $("newBox").hidden=true; $("dIn").value="";
  if(listReady) renderList();
@@ -1109,7 +1143,7 @@ window.addEventListener("pageshow",()=>restoreRemembered());
 /* ---------- ручная расшифровка ---------- */
 $("dec").onclick = async () => {
   const raw = $("dIn").value.replace(/\s+/g,"").match(/sp1:([A-Za-z0-9_-]+)/i);
-  $("dWords").hidden = true; $("dAddrs").hidden = true;
+  hideWords($("dWords")); $("dAddrs").hidden = true;
   if (!raw){ msg($("m3"), "Не нашёл шифр: вставьте строку целиком, она начинается с SP1:", "err"); return; }
   if (!$("pw").value){ msg($("m3"), "Введите пароль в блоке «Пароль шифрования» вверху.", "err"); askPw(); return; }
   try {
@@ -1123,12 +1157,87 @@ $("dec").onclick = async () => {
 };
 
 /* ---------- резервное копирование SP1 (без паролей и открытых фраз) ---------- */
+function backupRecords(){return currentW&&!wallets.some(w=>w.k===currentW.k)?wallets.concat(currentW):wallets.slice();}
+function clearPreparedBackup(){
+ if(backupExpire!==null){clearTimeout(backupExpire);backupExpire=null;}
+ preparedBackup=null;$("backupReady").hidden=true;$("backupText").value="";$("backupText").hidden=true;
+}
+function cancelBackupConfirm(){
+ exportEpoch++;$("backupConfirmPw").value="";$("backupConfirm").hidden=true;clearPreparedBackup();
+}
+function shareableBackup(data){
+ if(typeof File!=="function"||typeof navigator.share!=="function")return null;
+ try{
+  // Some devices allow text/plain files but reject application/json in share sheets.
+  for(const type of ["application/json","text/plain"]){
+   const f=new File([data.json],data.name,{type});
+   if(typeof navigator.canShare!=="function"||navigator.canShare({files:[f]}))return f;
+  }
+ }catch(e){}
+ return null;
+}
+$("backupClose").onclick=cancelBackupConfirm;
+$("backupSave").onclick=async()=>{
+ const data=preparedBackup;
+ if(!data||document.hidden)return;
+ if(TG||typeof navigator.share==="function"){
+  const file=shareableBackup(data);
+  if(file){
+   try{await navigator.share({files:[file]});msg($("backupStatus"),"Файл передан системному меню. Проверьте, что копия сохранена в «Файлах».","ok");return;}
+   catch(e){if(e?.name==="AbortError")return;msg($("backupStatus"),"Системное меню не смогло сохранить файл. Используйте «Копировать JSON».","err");return;}
+  }
+  if(TG){msg($("backupStatus"),"Telegram на этом устройстве не поддерживает сохранение локального файла. Используйте «Копировать JSON» и сохраните его в локальный .json файл.","err");return;}
+ }
+ // Only a regular browser may handle a blob download; never open one inside Telegram.
+ let u;
+ try{u=URL.createObjectURL(new Blob([data.json],{type:"application/json"}));const a=document.createElement("a");a.href=u;a.download=data.name;a.click();setTimeout(()=>URL.revokeObjectURL(u),30000);
+ msg($("backupStatus"),"Запрошено сохранение файла. Проверьте папку загрузок.","ok");}
+ catch(e){if(u)URL.revokeObjectURL(u);msg($("backupStatus"),"Не удалось сохранить файл. Используйте «Копировать JSON».","err");}
+};
+$("backupCopy").onclick=async()=>{
+ const data=preparedBackup;if(!data||document.hidden)return;
+ try{
+  if(!navigator.clipboard?.writeText)throw Error("clipboard");
+  await navigator.clipboard.writeText(data.json);
+  if(preparedBackup!==data)return;
+  msg($("backupStatus"),"Зашифрованный JSON скопирован. Сохраните его целиком в локальный файл "+data.name+". Не вставляйте в чаты.","ok");
+ }catch(e){
+  if(preparedBackup!==data||document.hidden)return;
+  $("backupText").value=data.json;$("backupText").hidden=false;
+  try{$("backupText").focus();$("backupText").select();}catch(e){}
+  msg($("backupStatus"),"Автокопирование недоступно. Скопируйте весь текст вручную в локальный .json файл.","err");
+ }
+};
 $("backup").onclick=()=>{
- if(!listReady)return;
- const backupWallets=currentW&&!wallets.some(w=>w.k===currentW.k)?wallets.concat(currentW):wallets;
- const payload={format:"seed-backup-1",wallets:backupWallets.map(({k,label,t,a,c,imp,bt,watch,arch,keep,kind})=>({k,label,t,a,c,imp,bt,watch,arch,keep,kind:kind==="phantom"?"phantom":"safepal"}))};
- const u=URL.createObjectURL(new Blob([JSON.stringify(payload,null,2)],{type:"application/json"}));
- const a=document.createElement("a"); a.href=u; a.download="Seed-backup-"+new Date().toISOString().slice(0,10)+".json"; a.click(); setTimeout(()=>URL.revokeObjectURL(u),30000);
+ if(!listReady||exportBusy)return;
+ const records=backupRecords();
+ if(!records.length){msg($("backupStatus"),"Нет кошельков для экспорта.","err");return;}
+ cancelBackupConfirm();
+ const select=$("backupVerifyWallet");select.replaceChildren();
+ for(const w of records){const option=el("option",null,kindName(w)+" · "+w.label);option.value=w.k;select.appendChild(option);}
+ select.value=records[0].k;
+ $("backupConfirm").hidden=false;$("backupConfirmPw").focus();
+ msg($("backupStatus"),"Выберите кошелёк, пароль которого знаете. Экспортируются все записи в зашифрованном виде.","");
+};
+$("backupCancel").onclick=cancelBackupConfirm;
+$("backupApprove").onclick=async()=>{
+ if(!listReady||exportBusy||$("backupConfirm").hidden||document.hidden)return;
+ const records=backupRecords(),candidate=records.find(w=>w.k===$("backupVerifyWallet").value),pw=$("backupConfirmPw").value;
+ if(!candidate||!pw){msg($("backupStatus"),"Введите пароль выбранного кошелька.","err");return;}
+ const epoch=lockEpoch,request=++exportEpoch;
+ exportBusy=true;$("backupApprove").disabled=true;$("backupConfirmPw").value="";
+ try{
+  const words=await decrypt(candidate.c,pw);
+  if(!await validMnemonic(words))throw Error("mnemonic");
+  if(epoch!==lockEpoch||request!==exportEpoch||document.hidden)return;
+  const payload={format:"seed-backup-1",wallets:records.map(({k,label,t,a,c,imp,bt,watch,arch,keep,kind})=>({k,label,t,a,c,imp,bt,watch,arch,keep,kind:kind==="phantom"?"phantom":"safepal"}))};
+  cancelBackupConfirm();
+  preparedBackup={name:"Seed-backup-"+new Date().toISOString().slice(0,10)+".json",json:JSON.stringify(payload,null,2)};
+  $("backupReady").hidden=false;
+  backupExpire=setTimeout(()=>{clearPreparedBackup();msg($("backupStatus"),"Время сохранения истекло. Подтвердите пароль для нового экспорта.","");},120000);
+  msg($("backupStatus"),"Копия подготовлена. Выберите способ сохранения. Ничего не отправлено на сервер.","ok");
+ }catch{if(epoch===lockEpoch&&request===exportEpoch)msg($("backupStatus"),"Пароль не подходит или не удалось подготовить копию.","err");}
+ finally{exportBusy=false;$("backupApprove").disabled=false;}
 };
 let pendingBackup=null;
 $("restore").onclick=()=>pendingBackup?restoreBackup(pendingBackup):$("backupFile").click();
