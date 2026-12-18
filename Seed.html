@@ -2,7 +2,7 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src https://telegram.org 'sha256-1PpfNTykxOFPoboSAw0paCatgjwU/Z5sPy9BQUFgF/w=' 'sha256-YrTbHH5btVvqbJ0Dq2gFLkixIOap2LVK6sXYSAJEXJw='; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src https://seed-bot.selivanow72.workers.dev https://api.trongrid.io https://mempool.space https://blockstream.info https://solana-rpc.publicnode.com https://api.mainnet-beta.solana.com https://ethereum-rpc.publicnode.com https://cloudflare-eth.com https://bsc-rpc.publicnode.com https://bsc-dataseed.bnbchain.org https://api.coingecko.com; img-src 'self' data:; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src https://telegram.org 'sha256-1PpfNTykxOFPoboSAw0paCatgjwU/Z5sPy9BQUFgF/w=' 'sha256-pGXv4dS2M08kB9vBv1e7xFHJaLp2F7eRtVxPU5WwMq4='; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src https://seed-bot.selivanow72.workers.dev https://api.trongrid.io https://mempool.space https://blockstream.info https://solana-rpc.publicnode.com https://api.mainnet-beta.solana.com https://ethereum-rpc.publicnode.com https://cloudflare-eth.com https://bsc-rpc.publicnode.com https://bsc-dataseed.bnbchain.org https://api.coingecko.com; img-src 'self' data:; base-uri 'none'; form-action 'none'; object-src 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Seed</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
@@ -344,12 +344,29 @@ function walletHasFunds(w){
 }
 function archiveReason(w){
  if(walletHasFunds(w))return null;
- if(!completeAmounts(w))return null; // Неизвестный/ошибочный баланс оставляем видимым.
+ if(!completeAmounts(w)){
+  // Уже архивированный кошелёк не возвращаем из-за устаревания или ошибки сети.
+  return bal.archived?.[w.k]===true?"В архиве · проверка нужна":null;
+ }
  const older=Number.isFinite(w.t)&&Date.now()-w.t>=ARCH_DAYS*864e5;
  return older?"Пустой · от 3 суток":"Пустой кошелёк";
 }
 function isArch(w){return archiveReason(w)!==null;}
-let archOpen = false;
+function needsArchiveCheck(w){
+ return !isArch(w)&&!walletHasFunds(w)&&!completeAmounts(w)&&Number.isFinite(w.t)&&Date.now()-w.t>=ARCH_DAYS*864e5;
+}
+function migrateArchiveState(){
+ bal.archived=bal.archived||{};let changed=false;
+ for(const w of wallets){
+  if(Object.prototype.hasOwnProperty.call(bal.archived,w.k))continue;
+  // Старый кэш: восстанавливаем архив только по полной успешной проверке,
+  // не по возрасту или отсутствию суммы в ответе API.
+  const priorZero=!!(bal.u?.[w.k]&&!(bal.f?.[w.k]||[]).length&&hasAllAmounts(w)&&!walletHasFunds(w));
+  bal.archived[w.k]=priorZero;changed=true;
+ }
+ if(changed)saveBal();
+}
+let archOpen = false, checkOpen=false;
 // дата в поиске: «14.11», «14.11.26», «14.11.2026», «сегодня», «вчера», месяц («ноябрь», «ноя»)
 const MONTHS = ["янв","фев","мар","апр","мая","июн","июл","авг","сен","окт","ноя","дек"];
 function dateQuery(q){
@@ -404,6 +421,7 @@ function renderAddrs(box, a, out){
 }
 const fmtDate = ts => new Date(ts).toLocaleString("ru-RU", {day:"2-digit", month:"2-digit", year:"2-digit", hour:"2-digit", minute:"2-digit"});
 function renderList(){
+  migrateArchiveState();
   const group=selectedWallets(), name=activeKind==="phantom"?"Phantom":"SafePal";
   const box = $("list"); box.innerHTML = "";
   const done = group.filter(w => w.imp).length;
@@ -414,20 +432,34 @@ function renderList(){
   renderTotal();
   const q = $("q").value.trim();
   const shown = group.filter(w => matches(w, q));
-  const act = shown.filter(w => !isArch(w)), arch = shown.filter(isArch);
+  const check = shown.filter(needsArchiveCheck);
+  const act = shown.filter(w => !isArch(w)&&!needsArchiveCheck(w)), arch = shown.filter(isArch);
   const archAll = group.filter(isArch).length;
   $("count").textContent = group.length ? (done + " из " + group.length + " в "+name + (archAll ? " · в архиве " + archAll : "")) : "";
   if(!group.length)box.appendChild(el("p","empty","Пока пусто. Нажмите «Создать кошелёк»."));
-  else if (!act.length) box.appendChild(el("p","empty", q ? "Ничего не найдено по «" + q + "»" + (arch.length ? " — смотрите в архиве." : ".") : (archAll && filter === "all" ? "Все кошельки в архиве." : "В этом фильтре кошельков нет.")));
+  else if (!act.length) box.appendChild(el("p","empty", q ? "Ничего не найдено по «" + q + "»" + (arch.length ? " — смотрите в архиве." : ".") : (check.length ? "Проверьте кошельки в разделе ниже." : archAll && filter === "all" ? "Все кошельки в архиве." : "В этом фильтре кошельков нет.")));
   for (const w of act) box.appendChild(walletCard(w));
+  if(check.length){
+    const d=el("details");d.open=checkOpen||!!q;
+    const sm=el("summary",null,"⚠ Требуют проверки · "+check.length);
+    const inner=el("div");inner.style.cssText="display:grid;gap:10px";
+    const fill=()=>{
+      if(inner.dataset.ready)return;inner.dataset.ready="1";
+      inner.appendChild(el("p","arch-note","Кошельки старше 3 суток с неизвестным балансом. Они не считаются пустыми и продолжают проверяться вне архива."));
+      const b=el("button","btn small","Проверить эти кошельки");b.onclick=()=>refreshBalances(check,b);inner.appendChild(b);
+      for(const w of check)inner.appendChild(walletCard(w));
+    };
+    d.addEventListener("toggle",()=>{checkOpen=d.open;if(d.open)fill();});
+    if(d.open)fill();d.append(sm,inner);box.appendChild(d);
+  }
   {
-    const d = el("details"); d.id = "archBox"; d.open = archOpen || !!q || (!act.length && arch.length>0);
+    const d = el("details"); d.id = "archBox"; d.open = archOpen || !!q;
     const sm = el("summary", null, "🗄 Умный архив · " + arch.length);
     const inner = el("div"); inner.style.cssText = "display:grid;gap:10px";
     const fill = () => {
       if (inner.dataset.ready) return; inner.dataset.ready = "1";
-      inner.appendChild(el("p","arch-note", "Архив проверяется автоматически, пока приложение открыто. При появлении средств кошелёк возвращается в основной список независимо от возраста. Неизвестный баланс не считается нулевым."));
-      const ab = el("button","btn small","Проверить балансы архива"); ab.id = "archBtn";
+      inner.appendChild(el("p","arch-note", "Архив проверяется только по кнопке ниже. Кошельки остаются здесь при сбое сети; если проверка обнаружит средства, кошелёк вернётся в основной список."));
+      const ab = el("button","btn small","Проверить баланс"); ab.id = "archBtn";
       ab.disabled=!archAll; ab.onclick = () => refreshBalances(group.filter(isArch), ab);
       inner.appendChild(ab);
       if(!arch.length)inner.appendChild(el("p","empty",archAll?"Нет совпадений в архиве.":"Архив пока пуст."));
@@ -625,10 +657,12 @@ function usdOf(b){
   return s;
 }
 const expectedNets=w=>kindOf(w)==="phantom"?["sol"]:["tron","btc","sol","eth","bsc"];
+function hasAllAmounts(w){
+ const b=bal.w[w.k],a=w.a||{};
+ return !!(b&&a.solUsdt&&a.solUsdc&&expectedNets(w).every(n=>a[NET[n].addr]&&NET[n].keys.every(k=>Number.isFinite(b[k])&&b[k]>=0)));
+}
 function completeAmounts(w){
- const b=bal.w[w.k], a=w.a||{}, nets=expectedNets(w);
- return !!(b&&bal.verified?.[w.k]&&bal.u?.[w.k]&&Date.now()-bal.u[w.k]<864e5&&!(bal.f?.[w.k]||[]).length&&a.solUsdt&&a.solUsdc&&
-  nets.every(n=>a[NET[n].addr]&&NET[n].keys.every(k=>Number.isFinite(b[k])&&b[k]>=0)));
+ return !!(hasAllAmounts(w)&&bal.verified?.[w.k]&&bal.u?.[w.k]&&Date.now()-bal.u[w.k]<864e5&&!(bal.f?.[w.k]||[]).length);
 }
 function completeBalance(w){return completeAmounts(w)&&(!walletHasFunds(w)||Date.now()-(bal.pt||0)<864e5&&usdOf(bal.w[w.k])!==null);}
 function balanceState(w){
@@ -710,34 +744,35 @@ function balJobs(a){
   ].filter(x => x[1]);
 }
 let balBusy = false;
-const archiveAttempts = new Map();
-const ARCH_SCAN_INTERVAL=60000, ARCH_RECHECK=300000, ARCH_BATCH=3;
-function archiveCandidates(now=Date.now()){
-  const last=w=>Math.max(bal.verified?.[w.k]?(bal.u?.[w.k]||0):0,archiveAttempts.get(w.k)||0);
-  return wallets.filter(w=>!walletHasFunds(w)&&now-last(w)>=ARCH_RECHECK)
-    .sort((a,b)=>last(a)-last(b)||a.t-b.t).slice(0,ARCH_BATCH);
+const activeAttempts = new Map();
+const ACTIVE_SCAN_INTERVAL=60000, ACTIVE_RECHECK=300000, ACTIVE_BATCH=3;
+function activeCandidates(now=Date.now()){
+  const last=w=>Math.max(bal.verified?.[w.k]?(bal.u?.[w.k]||0):0,activeAttempts.get(w.k)||0);
+  return wallets.filter(w=>!isArch(w)&&now-last(w)>=ACTIVE_RECHECK)
+    .sort((a,b)=>last(a)-last(b)||a.t-b.t).slice(0,ACTIVE_BATCH);
 }
-async function autoArchiveTick(){
+async function autoActiveTick(){
   if(!listReady||document.hidden||balBusy)return;
-  const list=archiveCandidates();
+  const list=activeCandidates();
   if(!list.length)return;
   await refreshBalances(list,null,true);
 }
-async function archiveLoop(){
-  try{await autoArchiveTick();}catch(e){}
-  finally{setTimeout(archiveLoop,ARCH_SCAN_INTERVAL);}
+async function activeLoop(){
+  try{await autoActiveTick();}catch(e){}
+  finally{setTimeout(activeLoop,ACTIVE_SCAN_INTERVAL);}
 }
 async function refreshBalances(list, btn, auto=false){
   if(!Array.isArray(list)){
-    // Проверяем и архив: при пополнении кошелёк автоматически вернётся в основной список.
-    const group=selectedWallets(); list=group.slice().sort((a,b)=>{
-      const priority=w=>isArch(w)?2:walletHasFunds(w)?0:Date.now()-w.t>=ARCH_DAYS*864e5?0:1;
+    // Общая проверка не обращается к кошелькам архива.
+    const group=selectedWallets(); list=group.filter(w=>!isArch(w)).sort((a,b)=>{
+      const priority=w=>walletHasFunds(w)?0:Date.now()-w.t>=ARCH_DAYS*864e5?0:1;
       return priority(a)-priority(b)||b.t-a.t;
     });
   }
   btn = btn || $("balBtn");
   const label = btn.textContent;
-  if (balBusy || !list.length) return;
+  if (balBusy) return;
+  if(!list.length){if(!auto)msg($("m2"),"Нет кошельков для проверки вне архива. Архив проверяется отдельной кнопкой.","");return;}
   balBusy = true; btn.disabled = true; $("balBtn").disabled = true;
   const group=selectedWallets(); const archBefore = group.filter(isArch).length;
   const archivedBefore=new Set(list.filter(isArch).map(w=>w.k));
@@ -748,7 +783,7 @@ async function refreshBalances(list, btn, auto=false){
   try {
   for (let i = 0; i < list.length; i++){
     const w = list[i], a = w.a;
-    archiveAttempts.set(w.k,Date.now());
+    activeAttempts.set(w.k,Date.now());
     if(!auto)btn.textContent = "Загружаю " + (i+1) + " из " + list.length + "…";
     const jobs = balJobs(a).filter(([n])=>expectedNets(w).includes(n));
     const validate=async(n,f)=>{
@@ -771,6 +806,10 @@ async function refreshBalances(list, btn, auto=false){
     if (!failed.length){bal.u[w.k]=Date.now();bal.verified[w.k]=true;}
     bal.f = bal.f || {};
     if (failed.length) bal.f[w.k] = failed; else delete bal.f[w.k];
+    bal.archived=bal.archived||{};
+    if(walletHasFunds(w))bal.archived[w.k]=false;
+    else if(completeAmounts(w)||archivedBefore.has(w.k))bal.archived[w.k]=true;
+    // Новый неизвестный кошелёк не архивируем только по ошибке.
     if (i < list.length - 1) await sleep(350);
   }
   bal.t = Date.now(); saveBal();
@@ -784,7 +823,7 @@ async function refreshBalances(list, btn, auto=false){
   const moved = group.filter(isArch).length - archBefore;
   msg($("m2"), errs ? "Часть данных не загрузилась (сервис не ответил) — показаны последние известные. Попробуйте обновить через минуту."
     : moved > 0 ? "В архив ушло кошельков: " + moved + " (подтверждён нулевой баланс)."
-    : moved < 0 ? "Из архива вернулось кошельков: " + (-moved) + " — появились средства или требуется повторная проверка." : "", errs ? "err" : "ok");
+    : moved < 0 ? "Из архива вернулось кошельков: " + (-moved) + " — обнаружены средства." : "", errs ? "err" : "ok");
 }
 $("balBtn").onclick = () => refreshBalances();
 
@@ -942,14 +981,14 @@ function switchKind(kind){
  activeKind=kind;lockEpoch++;current=null;
  $("words").replaceChildren();$("words").hidden=true;$("newBox").hidden=true;
  $("dWords").replaceChildren();$("dWords").hidden=true;$("dAddrs").hidden=true;
- $("q").value="";$("label").value="";filter="all";archOpen=false;
+ $("q").value="";$("label").value="";filter="all";archOpen=false;checkOpen=false;
  document.querySelectorAll(".chip[data-f]").forEach(x=>x.setAttribute("aria-pressed",x.dataset.f==="all"));
  $("safeTab").setAttribute("aria-selected",kind==="safepal");$("phantomTab").setAttribute("aria-selected",kind==="phantom");
  const name=kind==="phantom"?"Phantom":"SafePal";
  $("hn").textContent="Новый кошелёк "+name;$("walletHeading").textContent="Мои кошельки "+name;
  $("label").placeholder=kind==="phantom"?"например: Phantom 1":"например: Основной";
  msg($("m1"),"");msg($("m2"),"");msg($("m3"),"");
- if(listReady){renderList();if(!balBusy&&selectedWallets().some(w=>!bal.verified?.[w.k]||Date.now()-(bal.u?.[w.k]||0)>600000))refreshBalances();}
+ if(listReady){renderList();if(!balBusy&&selectedWallets().some(w=>!isArch(w)&&(!bal.verified?.[w.k]||Date.now()-(bal.u?.[w.k]||0)>600000)))refreshBalances();}
 }
 $("safeTab").onclick=()=>switchKind("safepal");
 $("phantomTab").onclick=()=>switchKind("phantom");
@@ -1102,8 +1141,8 @@ async function start(){
   if(w.join(" ")!=="abandon ".repeat(11)+"about"||SeedDerive.solAddress(w.join(" "))!==SeedDerive.addresses(w.join(" ")).sol||SeedDerive.addresses(w.join(" ")).trx!=="TUEZSdKsoDHQMeZwihtdoBiN46zxhGWYdH")throw Error("самопроверка");
   await loadList();if(!listReady)return;
   await loadNotify();await addSolAtas();renderList();$("gen").disabled=false;
-  await syncWatch();if(selectedWallets().some(w=>!bal.verified?.[w.k]||Date.now()-(bal.u?.[w.k]||0)>10*60*1000))refreshBalances();
-  setTimeout(archiveLoop,30000);
+  await syncWatch();if(selectedWallets().some(w=>!isArch(w)&&(!bal.verified?.[w.k]||Date.now()-(bal.u?.[w.k]||0)>10*60*1000)))refreshBalances();
+  setTimeout(activeLoop,30000);
  } catch { $("gen").disabled=true; msg($("m1"),"Ошибка запуска, создание отключено.","err"); }
 }
 start();
