@@ -2,7 +2,7 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src https://telegram.org/js/telegram-web-app.js 'sha256-1PpfNTykxOFPoboSAw0paCatgjwU/Z5sPy9BQUFgF/w=' 'sha256-Q2bhJlwXg8oY8Xfi3w3WwReLwmNcJ6cNKKPurYG1oTs='; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src https://seed-bot.selivanow72.workers.dev https://api.trongrid.io https://mempool.space https://blockstream.info https://solana-rpc.publicnode.com https://api.mainnet-beta.solana.com https://ethereum-rpc.publicnode.com https://cloudflare-eth.com https://bsc-rpc.publicnode.com https://bsc-dataseed.bnbchain.org https://api.coingecko.com; img-src 'self' data:; base-uri 'none'; form-action 'none'; object-src 'none'; script-src-attr 'none'; frame-src 'none'; worker-src 'none'; manifest-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src https://telegram.org/js/telegram-web-app.js 'sha256-1PpfNTykxOFPoboSAw0paCatgjwU/Z5sPy9BQUFgF/w=' 'sha256-MP/Lp+dlINJj8TzsEYoVQMw/GmDt3IP8UD+J7fpd3JY='; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src https://seed-bot.selivanow72.workers.dev https://api.trongrid.io https://mempool.space https://blockstream.info https://solana-rpc.publicnode.com https://api.mainnet-beta.solana.com https://ethereum-rpc.publicnode.com https://cloudflare-eth.com https://bsc-rpc.publicnode.com https://bsc-dataseed.bnbchain.org https://api.coingecko.com; img-src 'self' data:; base-uri 'none'; form-action 'none'; object-src 'none'; script-src-attr 'none'; frame-src 'none'; worker-src 'none'; manifest-src 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Seed</title>
@@ -136,16 +136,14 @@ label.watch{font-size:13px}
         <p id="rememberStatus" class="msg" role="status" hidden></p>
         <div class="row"><span id="exportButtons" hidden><button id="backupArchive" class="btn small" disabled>Выгрузить сид-фразы из архива</button> <button id="backup" class="btn small" disabled>Выгрузить все сид-фразы</button></span><button id="restore" class="btn small" disabled hidden>Восстановить из копии</button><input id="backupFile" type="file" accept=".json,application/json" hidden></div>
         <div id="backupConfirm" hidden style="display:grid;gap:8px">
-          <label>Подтвердите пароль выбранного кошелька
-            <select id="backupVerifyWallet" aria-label="Кошелёк для подтверждения"></select>
+          <label>Введите пароль шифрования всех выбранных кошельков
             <input id="backupConfirmPw" type="password" autocomplete="off" placeholder="Введите пароль заново">
           </label>
           <div class="row"><button id="backupApprove" type="button" class="btn small">Подтвердить экспорт</button><button id="backupCancel" type="button" class="btn small">Отмена</button></div>
         </div>
         <div id="backupReady" hidden style="display:grid;gap:8px">
-          <p class="note">Сохраните зашифрованную копию в локальные «Файлы». Не отправляйте её в чаты или незнакомые сервисы.</p>
-          <div class="row"><button id="backupSave" type="button" class="btn small">Сохранить файл</button><button id="backupCopy" type="button" class="btn small">Копировать JSON</button><button id="backupClose" type="button" class="btn small">Закрыть</button></div>
-          <textarea id="backupText" rows="5" readonly hidden aria-label="Зашифрованная резервная копия"></textarea>
+          <p class="note">TXT содержит открытые сид-фразы. Сохраните его только на защищённом устройстве в локальные «Файлы», не в облако, чат или почту.</p>
+          <div class="row"><button id="backupSave" type="button" class="btn small">Сохранить файл</button><button id="backupClose" type="button" class="btn small">Закрыть</button></div>
         </div>
         <p id="backupStatus" class="msg" role="status"></p>
         <button type="button" id="adminToggle" aria-expanded="false" hidden>⚙ Управление доступом</button>
@@ -1276,12 +1274,12 @@ async function guardExport(){
  if(await refreshExportPermission())return true;
  msg($("backupStatus"),"Экспорт недоступен. Проверьте разрешение администратора и подключение к серверу.","err");return false;
 }
-$("pwBox").addEventListener("toggle",()=>{if($("pwBox").open)void refreshExportPermission();else closeAdmin();});
+$("pwBox").addEventListener("toggle",()=>{if($("pwBox").open)void refreshExportPermission();else{closeAdmin();cancelBackupConfirm();}});
 document.addEventListener("visibilitychange",()=>{if(!document.hidden)void refreshExportPermission();});
 
 function clearPreparedBackup(){
  if(backupExpire!==null){clearTimeout(backupExpire);backupExpire=null;}
- preparedBackup=null;$("backupReady").hidden=true;$("backupText").value="";$("backupText").hidden=true;
+ if(preparedBackup)preparedBackup.text="";preparedBackup=null;$("backupReady").hidden=true;
 }
 function cancelBackupConfirm(){
  exportEpoch++;$("backupConfirmPw").value="";$("backupConfirm").hidden=true;clearPreparedBackup();
@@ -1289,12 +1287,9 @@ function cancelBackupConfirm(){
 function shareableBackup(data){
  if(typeof File!=="function"||typeof navigator.share!=="function")return null;
  try{
-  // Some devices allow text/plain files but reject application/json in share sheets.
-  for(const type of ["application/json","text/plain"]){
-   const f=new File([data.json],data.name,{type});
-   if(typeof navigator.canShare!=="function"||navigator.canShare({files:[f]}))return f;
-  }
- }catch(e){}
+  const file=new File([data.text],data.name,{type:"text/plain"});
+  if(typeof navigator.canShare!=="function"||navigator.canShare({files:[file]}))return file;
+ }catch{}
  return null;
 }
 $("backupClose").onclick=cancelBackupConfirm;
@@ -1305,31 +1300,20 @@ $("backupSave").onclick=async()=>{
  if(TG||typeof navigator.share==="function"){
   const file=shareableBackup(data);
   if(file){
-   try{await navigator.share({files:[file]});msg($("backupStatus"),"Файл передан системному меню. Проверьте, что копия сохранена в «Файлах».","ok");return;}
-   catch(e){if(e?.name==="AbortError")return;msg($("backupStatus"),"Системное меню не смогло сохранить файл. Используйте «Копировать JSON».","err");return;}
+   // Clear our plaintext buffer before opening the user-controlled system save sheet.
+   clearPreparedBackup();
+   try{await navigator.share({files:[file]});msg($("backupStatus"),"Файл передан системному меню. Проверьте сохранение в локальных «Файлах».","ok");return;}
+   catch(e){if(e?.name==="AbortError")return;msg($("backupStatus"),"Системное меню не смогло сохранить TXT. Повторите выгрузку на устройстве с поддержкой сохранения файлов.","err");return;}
   }
-  if(TG){msg($("backupStatus"),"Telegram на этом устройстве не поддерживает сохранение локального файла. Используйте «Копировать JSON» и сохраните его в локальный .json файл.","err");return;}
+  if(TG){clearPreparedBackup();msg($("backupStatus"),"Telegram на этом устройстве не поддерживает сохранение TXT. Используйте другое личное устройство с поддержкой сохранения файлов.","err");return;}
  }
- // Only a regular browser may handle a blob download; never open one inside Telegram.
  let u;
- try{u=URL.createObjectURL(new Blob([data.json],{type:"application/json"}));const a=document.createElement("a");a.href=u;a.download=data.name;a.click();setTimeout(()=>URL.revokeObjectURL(u),30000);
- msg($("backupStatus"),"Запрошено сохранение файла. Проверьте папку загрузок.","ok");}
- catch(e){if(u)URL.revokeObjectURL(u);msg($("backupStatus"),"Не удалось сохранить файл. Используйте «Копировать JSON».","err");}
-};
-$("backupCopy").onclick=async()=>{
- const data=preparedBackup;if(!data||document.hidden)return;
- if(!await guardExport()||preparedBackup!==data||document.hidden)return;
  try{
-  if(!navigator.clipboard?.writeText)throw Error("clipboard");
-  await navigator.clipboard.writeText(data.json);
-  if(preparedBackup!==data)return;
-  msg($("backupStatus"),"Зашифрованный JSON скопирован. Сохраните его целиком в локальный файл "+data.name+". Не вставляйте в чаты.","ok");
- }catch(e){
-  if(preparedBackup!==data||document.hidden)return;
-  $("backupText").value=data.json;$("backupText").hidden=false;
-  try{$("backupText").focus();$("backupText").select();}catch(e){}
-  msg($("backupStatus"),"Автокопирование недоступно. Скопируйте весь текст вручную в локальный .json файл.","err");
- }
+  u=URL.createObjectURL(new Blob([data.text],{type:"text/plain"}));
+  const a=document.createElement("a");a.href=u;a.download=data.name;
+  clearPreparedBackup();a.click();setTimeout(()=>URL.revokeObjectURL(u),15000);
+  msg($("backupStatus"),"Запрошено сохранение TXT. Проверьте папку загрузок.","ok");
+ }catch{if(u)URL.revokeObjectURL(u);clearPreparedBackup();msg($("backupStatus"),"Не удалось сохранить TXT.","err");}
 };
 async function openBackup(scope){
  if(!listReady||exportBusy||document.hidden)return;
@@ -1338,34 +1322,40 @@ async function openBackup(scope){
  const records=backupRecords(scope);
  if(!records.length){msg($("backupStatus"),"Нет кошельков для экспорта.","err");return;}
  cancelBackupConfirm();exportScope=scope;
- const select=$("backupVerifyWallet");select.replaceChildren();
- for(const w of records){const option=el("option",null,kindName(w)+" · "+w.label);option.value=w.k;select.appendChild(option);}
- select.value=records[0].k;
  $("backupConfirm").hidden=false;$("backupConfirmPw").focus();
- msg($("backupStatus"),(scope==="archive"?"Архив SafePal и Phantom: ":"Все кошельки SafePal и Phantom: ")+records.length+". Выберите кошелёк и введите его пароль заново. Копия зашифрована.","");
+ msg($("backupStatus"),(scope==="archive"?"Архив SafePal и Phantom: ":"Все кошельки SafePal и Phantom: ")+records.length+". TXT будет НЕ зашифрован. Введите пароль всех выбранных кошельков.","err");
 }
 $("backup").onclick=()=>openBackup("all");
 $("backupArchive").onclick=()=>openBackup("archive");
 $("backupCancel").onclick=cancelBackupConfirm;
 $("backupApprove").onclick=async()=>{
  if(!listReady||exportBusy||$("backupConfirm").hidden||document.hidden)return;
- const scope=exportScope, records=backupRecords(scope),candidate=records.find(w=>w.k===$("backupVerifyWallet").value),pw=$("backupConfirmPw").value;
- if(!candidate||!pw){msg($("backupStatus"),"Введите пароль выбранного кошелька.","err");return;}
- const epoch=lockEpoch,request=++exportEpoch;
+ const scope=exportScope, records=backupRecords(scope),pw=$("backupConfirmPw").value;
+ if(!records.length||!pw){msg($("backupStatus"),"Введите пароль шифрования заново.","err");return;}
+ const epoch=lockEpoch,request=++exportEpoch,lines=[];
+ const live=()=>epoch===lockEpoch&&request===exportEpoch&&!document.hidden;
  exportBusy=true;updateExportButtons();$("backupApprove").disabled=true;$("backupConfirmPw").value="";
  try{
-  if(!await guardExport()||epoch!==lockEpoch||request!==exportEpoch||document.hidden)return;
-  const words=await decrypt(candidate.c,pw);
-  if(!await validMnemonic(words))throw Error("mnemonic");
-  if(epoch!==lockEpoch||request!==exportEpoch||document.hidden)return;
-  const payload={format:"seed-backup-1",wallets:records.map(({k,label,t,a,c,imp,bt,watch,arch,keep,kind})=>({k,label,t,a,c,imp,bt,watch,arch,keep,kind:kind==="phantom"?"phantom":"safepal"}))};
+  if(!await guardExport()||!live())return;
+  for(let i=0;i<records.length;i++){
+   if(!live())return;
+   msg($("backupStatus"),"Проверяю пароль и фразы: "+(i+1)+" / "+records.length,"");
+   const words=await decrypt(records[i].c,pw);
+   try{
+    if(!live())return;
+    if(!await validMnemonic(words))throw Error("mnemonic");
+    if(!live())return;
+    lines.push(words.join(" "));
+   }finally{words.fill("");}
+  }
+  if(!live()||!await guardExport()||!live())return;
   cancelBackupConfirm();
-  preparedBackup={name:"Seed-"+(scope==="archive"?"archive":"all")+"-"+new Date().toISOString().slice(0,10)+".json",json:JSON.stringify(payload,null,2)};
+  preparedBackup={name:"Seed-"+(scope==="archive"?"archive":"all")+"-"+new Date().toISOString().slice(0,10)+".txt",text:lines.join("\n")+"\n"};
   $("backupReady").hidden=false;
-  backupExpire=setTimeout(()=>{clearPreparedBackup();msg($("backupStatus"),"Время сохранения истекло. Подтвердите пароль для нового экспорта.","");},120000);
-  msg($("backupStatus"),"Копия подготовлена. Выберите способ сохранения. Ничего не отправлено на сервер.","ok");
- }catch{if(epoch===lockEpoch&&request===exportEpoch)msg($("backupStatus"),"Пароль не подходит или не удалось подготовить копию.","err");}
- finally{exportBusy=false;$("backupApprove").disabled=false;updateExportButtons();}
+  backupExpire=setTimeout(()=>{clearPreparedBackup();msg($("backupStatus"),"Время сохранения истекло. Подтвердите пароль для нового экспорта.","");},30000);
+  msg($("backupStatus"),"TXT подготовлен: "+records.length+" фраз. Сохраните в течение 30 секунд.","ok");
+ }catch{if(live())msg($("backupStatus"),"Не удалось расшифровать все фразы одним паролем. TXT не создан: проверьте пароль и целостность кошельков.","err");}
+ finally{lines.fill("");exportBusy=false;$("backupApprove").disabled=false;updateExportButtons();}
 };
 let pendingBackup=null;
 $("restore").onclick=()=>pendingBackup?restoreBackup(pendingBackup):$("backupFile").click();
