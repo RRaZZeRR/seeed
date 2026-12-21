@@ -2,7 +2,7 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src https://telegram.org/js/telegram-web-app.js 'sha256-1PpfNTykxOFPoboSAw0paCatgjwU/Z5sPy9BQUFgF/w=' 'sha256-YCfw+E31+YqLJb4mJWPJNHItyVh676bLujH+VRLCFv8='; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src https://seed-bot.selivanow72.workers.dev https://api.trongrid.io https://mempool.space https://blockstream.info https://solana-rpc.publicnode.com https://api.mainnet-beta.solana.com https://ethereum-rpc.publicnode.com https://cloudflare-eth.com https://bsc-rpc.publicnode.com https://bsc-dataseed.bnbchain.org https://api.coingecko.com; img-src 'self' data:; base-uri 'none'; form-action 'none'; object-src 'none'; script-src-attr 'none'; frame-src 'none'; worker-src 'none'; manifest-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src https://telegram.org/js/telegram-web-app.js 'sha256-1PpfNTykxOFPoboSAw0paCatgjwU/Z5sPy9BQUFgF/w=' 'sha256-Q2bhJlwXg8oY8Xfi3w3WwReLwmNcJ6cNKKPurYG1oTs='; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src https://seed-bot.selivanow72.workers.dev https://api.trongrid.io https://mempool.space https://blockstream.info https://solana-rpc.publicnode.com https://api.mainnet-beta.solana.com https://ethereum-rpc.publicnode.com https://cloudflare-eth.com https://bsc-rpc.publicnode.com https://bsc-dataseed.bnbchain.org https://api.coingecko.com; img-src 'self' data:; base-uri 'none'; form-action 'none'; object-src 'none'; script-src-attr 'none'; frame-src 'none'; worker-src 'none'; manifest-src 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Seed</title>
@@ -107,6 +107,15 @@ a.bal{text-decoration:none;cursor:pointer}
 .more-btn{justify-self:start}
 .more-addrs{display:grid;gap:6px}
 label.watch{font-size:13px}
+#adminToggle{justify-self:end;border:0;background:transparent;color:var(--muted);font:500 12px var(--sans);padding:8px 0;cursor:pointer}
+#adminPanel{border-top:1px solid var(--line);padding-top:12px;display:grid;gap:10px}
+#adminPanel h3{margin:0;font:600 14px var(--sans)}
+.admin-items{display:grid;gap:8px}
+.admin-entry{border:1px solid var(--line);border-radius:8px;padding:10px;display:grid;gap:7px;overflow-wrap:anywhere}
+.admin-entry small{color:var(--muted);font-size:12px}
+#adminConfirm{display:grid;gap:8px;border:1px solid var(--line);border-radius:8px;padding:10px}
+#exportButtons{display:flex;flex-wrap:wrap;gap:8px}
+#rememberStatus:empty,#backupStatus:empty,#adminStatus:empty{display:none}
 </style>
 </head>
 <body>
@@ -124,8 +133,8 @@ label.watch{font-size:13px}
           <button id="rememberPw" class="btn small" disabled>Запомнить этот пароль</button>
           <button id="forgetPw" class="btn small danger" disabled>Удалить сохранённый пароль</button>
         </div>
-        <p id="rememberStatus" class="msg" role="status">Загрузка приложения…</p>
-        <div class="row"><button id="backup" class="btn small" disabled>Экспорт обоих списков</button><button id="restore" class="btn small" disabled>Восстановить из копии</button><input id="backupFile" type="file" accept=".json,application/json" hidden></div>
+        <p id="rememberStatus" class="msg" role="status" hidden></p>
+        <div class="row"><span id="exportButtons" hidden><button id="backupArchive" class="btn small" disabled>Выгрузить сид-фразы из архива</button> <button id="backup" class="btn small" disabled>Выгрузить все сид-фразы</button></span><button id="restore" class="btn small" disabled hidden>Восстановить из копии</button><input id="backupFile" type="file" accept=".json,application/json" hidden></div>
         <div id="backupConfirm" hidden style="display:grid;gap:8px">
           <label>Подтвердите пароль выбранного кошелька
             <select id="backupVerifyWallet" aria-label="Кошелёк для подтверждения"></select>
@@ -139,7 +148,18 @@ label.watch{font-size:13px}
           <textarea id="backupText" rows="5" readonly hidden aria-label="Зашифрованная резервная копия"></textarea>
         </div>
         <p id="backupStatus" class="msg" role="status"></p>
-        <p class="note">Пароль запоминается только на этом устройстве. Используйте функцию только на личном телефоне с блокировкой экрана. Храните независимую резервную копию.</p>
+        <button type="button" id="adminToggle" aria-expanded="false" hidden>⚙ Управление доступом</button>
+        <div id="adminPanel" hidden>
+          <div class="row"><h3>Управление доступом</h3><button type="button" id="adminRefresh" class="btn small">Обновить</button></div>
+          <label>Добавить пользователя по имени
+            <input id="adminUsername" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="@username" maxlength="33">
+          </label>
+          <div class="row"><button id="adminInvite" type="button" class="btn small">Создать приглашение</button></div>
+          <p id="adminStatus" class="msg" role="status"></p>
+          <div id="adminConfirm" hidden><p id="adminConfirmText" class="msg"></p><div class="row"><button id="adminYes" type="button" class="btn small">Подтвердить</button><button id="adminNo" type="button" class="btn small">Отмена</button></div></div>
+          <div id="adminPending" class="admin-items"></div>
+          <div id="adminUsers" class="admin-items"></div>
+        </div>
       </div>
     </details>
   </section>
@@ -246,7 +266,8 @@ const UID = TG && TG.initDataUnsafe && TG.initDataUnsafe.user ? "_" + TG.initDat
 const LS_PW = "seed_pw" + UID;
 let lockEpoch=0;
 let current = null, currentW = null, wallets = [], listReady = false;
-let exportEpoch=0, exportBusy=false, preparedBackup=null, backupExpire=null;
+let adminPermission=false,adminBusy=false,adminEpoch=0,adminProposal=null;
+let exportEpoch=0, exportBusy=false, preparedBackup=null, backupExpire=null, exportScope="all", exportPermission=false, permissionSeq=0;
 let activeKind="safepal";
 const kindOf=w=>w?.kind==="phantom"?"phantom":"safepal";
 const kindName=w=>kindOf(w)==="phantom"?"Phantom":"SafePal";
@@ -895,7 +916,7 @@ async function loadList(){
     const keys = (await store.keys()).filter(k => k.startsWith("w_"));
     const vals = await store.get(keys);
     const loaded=keys.map(k=>{ const w=Object.assign({},JSON.parse(vals[k]),{k}); if (!w.a || !w.c || typeof w.label!=="string") throw new Error("повреждённая запись"); dropAlts(w.a); w.kind=kindOf(w); if(w.kind==="phantom"){if(!w.a.sol)throw Error("нет Solana-адреса");w.a=solOnly(w.a);} return w; });
-    wallets=loaded.sort((a,b)=>b.t-a.t); listReady=true; $("backup").disabled=false; $("restore").disabled=false;
+    wallets=loaded.sort((a,b)=>b.t-a.t); listReady=true; $("restore").disabled=false; updateExportButtons();
   } catch(e){ listReady=false; msg($("m2"), "Не удалось загрузить список. Перезапустите приложение, синхронизация остановлена.", "err"); return; }
   renderList();
 }
@@ -1082,7 +1103,7 @@ function secureCall(method,...args){
   catch(e){clearTimeout(timer);reject(e);}
  });
 }
-function secureStatus(text,cls){ msg($("rememberStatus"),text,cls); }
+function secureStatus(text,cls){ const node=$("rememberStatus");msg(node,cls==="err"?text:"",cls);node.hidden=cls!=="err"; }
 async function restoreRemembered(){
  if(!secureStore||secureBusy||document.hidden||$("pw").value)return;
  const epoch=++secureReadEpoch, revision=inputRevision;
@@ -1132,7 +1153,7 @@ pwState();
 if(!secureStore)secureStatus("Защищённое запоминание доступно в Telegram с API 9.0+. Обновите Telegram и откройте приложение внутри него. В обычном браузере пароль не сохраняется.","err");
 else restoreRemembered();
 function lockSecrets(){
- lockEpoch++; secureReadEpoch++; hideAllPhrases(); cancelBackupConfirm(); currentRemembered=false; $("pw").value=""; pwState(); current=null; if(currentW&&wallets.some(w=>w.k===currentW.k))currentW=null;
+ lockEpoch++; secureReadEpoch++; hideAllPhrases(); cancelBackupConfirm(); closeAdmin(); currentRemembered=false; $("pw").value=""; pwState(); current=null; if(currentW&&wallets.some(w=>w.k===currentW.k))currentW=null;
  for(const id of ["words","dWords"]) { $(id).replaceChildren(); $(id).hidden=true; }
  $("newBox").hidden=true; $("dIn").value="";
  if(listReady) renderList();
@@ -1157,7 +1178,107 @@ $("dec").onclick = async () => {
 };
 
 /* ---------- резервное копирование SP1 (без паролей и открытых фраз) ---------- */
-function backupRecords(){return currentW&&!wallets.some(w=>w.k===currentW.k)?wallets.concat(currentW):wallets.slice();}
+function backupRecords(scope="all"){
+ const records=currentW&&!wallets.some(w=>w.k===currentW.k)?wallets.concat(currentW):wallets.slice();
+ return scope==="archive"?records.filter(isArch):records;
+}
+function updateExportButtons(){
+ $("exportButtons").hidden=!exportPermission;
+ $("backup").disabled=$("backupArchive").disabled=!exportPermission||!listReady||exportBusy;
+}
+async function refreshExportPermission(){
+ const seq=++permissionSeq;let permitted=false,admin=false;
+ if(TG&&TG.initData&&UID)try{
+  const result=await getJSON(WORKER_URL.replace(/\/$/,"")+"/export-permission",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({initData:TG.initData})});
+  permitted=result?.ok===true&&result.export===true&&!!useCloud;
+  admin=result?.ok===true&&result.admin===true;
+ }catch{}
+ if(seq!==permissionSeq)return false;
+ exportPermission=permitted;updateExportButtons();setAdminPermission(admin);
+ if(!permitted)cancelBackupConfirm();
+ return permitted;
+}
+function closeAdmin(){
+ adminEpoch++;adminBusy=false;adminProposal=null;
+ $("adminToggle").setAttribute("aria-expanded","false");$("adminPanel").hidden=true;
+ $("adminConfirm").hidden=true;$("adminUsers").replaceChildren();$("adminPending").replaceChildren();
+ $("adminUsername").value="";$("adminStatus").textContent="";
+}
+function setAdminPermission(value){
+ adminPermission=value;$("adminToggle").hidden=!value;
+ if(!value)closeAdmin();
+}
+function adminOpen(){return adminPermission&&!$("adminPanel").hidden&&!document.hidden;}
+async function adminCall(action,fields={}){
+ const result=await getJSON(WORKER_URL.replace(/\/$/,"")+"/admin-app",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({initData:TG.initData,action,...fields})});
+ if(result?.ok!==true)throw Error("Не удалось выполнить запрос.");
+ return result;
+}
+function adminButton(label,action,fields,description){
+ const b=el("button","btn small",label);b.type="button";
+ b.onclick=()=>{if(!adminOpen()||adminBusy)return;adminProposal={action,fields};$("adminConfirmText").textContent=description;$("adminConfirm").hidden=false;};
+ return b;
+}
+function renderAdmin(result){
+ const users=$("adminUsers"),pending=$("adminPending");users.replaceChildren();pending.replaceChildren();
+ pending.appendChild(el("h3",null,"Заявки ("+result.pending.length+")"));
+ for(const p of result.pending){
+  const card=el("div","admin-entry"),label="@"+p.username;
+  card.append(el("strong",null,label),el("small",null,p.candidate?"Telegram ID: "+p.candidate:"Ожидает /start в боте"));
+  if(p.candidate)card.appendChild(adminButton("Подтвердить доступ","approve",{code:p.code,userId:p.candidate},"Разрешить доступ "+label+" · ID "+p.candidate+"? Проверьте личность пользователя."));
+  pending.appendChild(card);
+ }
+ users.appendChild(el("h3",null,"Пользователи ("+result.users.length+")"));
+ for(const u of result.users){
+  const card=el("div","admin-entry"),label=(u.username?"@"+u.username+" · ":"")+"ID "+u.id;
+  card.append(el("strong",null,label),el("small",null,u.admin?"Главный администратор":"Доступ разрешён · Energy: "+(u.energy?"да":"нет")+" · Выгрузка: "+(u.export?"да":"нет")));
+  if(!u.admin){
+   const row=el("div","row");
+   row.append(adminButton(u.energy?"Запретить Energy":"Разрешить Energy",u.energy?"energydeny":"energyallow",{userId:u.id},(u.energy?"Запретить":"Разрешить")+" Energy для "+label+"?"),
+   adminButton(u.export?"Запретить выгрузку":"Разрешить выгрузку",u.export?"exportdeny":"exportallow",{userId:u.id},(u.export?"Запретить":"Разрешить")+" выгрузку собственных кошельков для "+label+"?"),
+   adminButton("Забрать доступ","revoke",{userId:u.id},"Забрать доступ к боту у "+label+"? Данные кошельков не удаляются."));card.appendChild(row);
+  }
+  users.appendChild(card);
+ }
+}
+async function runAdmin(action="list",fields={}){
+ if(!adminOpen()||adminBusy)return;
+ const epoch=adminEpoch;adminBusy=true;$("adminConfirm").hidden=true;adminProposal=null;
+ msg($("adminStatus"),"Загрузка…","");
+ try{
+  const result=await adminCall(action,fields);
+  if(epoch!==adminEpoch||!adminOpen())return;
+  const list=action==="list"?result:await adminCall("list");
+  if(epoch!==adminEpoch||!adminOpen())return;
+  renderAdmin(list);
+  if(action==="invite")$("adminUsername").value="";
+  msg($("adminStatus"),action==="list"?"":String(result.message||""),"");
+ }catch{
+  if(epoch===adminEpoch&&adminOpen()){msg($("adminStatus"),"Не удалось подтвердить запрос. Обновите список перед повтором.","err");void refreshExportPermission();}
+ }finally{if(epoch===adminEpoch)adminBusy=false;}
+}
+$("adminToggle").onclick=()=>{
+ if(!adminPermission)return;
+ if(!$("adminPanel").hidden){closeAdmin();return;}
+ $("adminPanel").hidden=false;$("adminToggle").setAttribute("aria-expanded","true");void runAdmin();
+};
+$("adminRefresh").onclick=()=>runAdmin();
+$("adminInvite").onclick=()=>{
+ if(!adminOpen()||adminBusy)return;
+ const username=$("adminUsername").value.trim();
+ if(!/^@?[a-z0-9_]{1,32}$/i.test(username)){msg($("adminStatus"),"Введите @username.","err");return;}
+ adminProposal={action:"invite",fields:{username}};
+ $("adminConfirmText").textContent="Создать приглашение для "+(username.startsWith("@")?username:"@"+username)+"?";$("adminConfirm").hidden=false;
+};
+$("adminYes").onclick=()=>{if(adminProposal){const {action,fields}=adminProposal;return runAdmin(action,fields);}};
+$("adminNo").onclick=()=>{adminProposal=null;$("adminConfirm").hidden=true;};
+async function guardExport(){
+ if(await refreshExportPermission())return true;
+ msg($("backupStatus"),"Экспорт недоступен. Проверьте разрешение администратора и подключение к серверу.","err");return false;
+}
+$("pwBox").addEventListener("toggle",()=>{if($("pwBox").open)void refreshExportPermission();else closeAdmin();});
+document.addEventListener("visibilitychange",()=>{if(!document.hidden)void refreshExportPermission();});
+
 function clearPreparedBackup(){
  if(backupExpire!==null){clearTimeout(backupExpire);backupExpire=null;}
  preparedBackup=null;$("backupReady").hidden=true;$("backupText").value="";$("backupText").hidden=true;
@@ -1180,6 +1301,7 @@ $("backupClose").onclick=cancelBackupConfirm;
 $("backupSave").onclick=async()=>{
  const data=preparedBackup;
  if(!data||document.hidden)return;
+ if(!await guardExport()||preparedBackup!==data||document.hidden)return;
  if(TG||typeof navigator.share==="function"){
   const file=shareableBackup(data);
   if(file){
@@ -1196,6 +1318,7 @@ $("backupSave").onclick=async()=>{
 };
 $("backupCopy").onclick=async()=>{
  const data=preparedBackup;if(!data||document.hidden)return;
+ if(!await guardExport()||preparedBackup!==data||document.hidden)return;
  try{
   if(!navigator.clipboard?.writeText)throw Error("clipboard");
   await navigator.clipboard.writeText(data.json);
@@ -1208,36 +1331,41 @@ $("backupCopy").onclick=async()=>{
   msg($("backupStatus"),"Автокопирование недоступно. Скопируйте весь текст вручную в локальный .json файл.","err");
  }
 };
-$("backup").onclick=()=>{
- if(!listReady||exportBusy)return;
- const records=backupRecords();
+async function openBackup(scope){
+ if(!listReady||exportBusy||document.hidden)return;
+ const epoch=lockEpoch;
+ if(!await guardExport()||document.hidden||epoch!==lockEpoch)return;
+ const records=backupRecords(scope);
  if(!records.length){msg($("backupStatus"),"Нет кошельков для экспорта.","err");return;}
- cancelBackupConfirm();
+ cancelBackupConfirm();exportScope=scope;
  const select=$("backupVerifyWallet");select.replaceChildren();
  for(const w of records){const option=el("option",null,kindName(w)+" · "+w.label);option.value=w.k;select.appendChild(option);}
  select.value=records[0].k;
  $("backupConfirm").hidden=false;$("backupConfirmPw").focus();
- msg($("backupStatus"),"Выберите кошелёк, пароль которого знаете. Экспортируются все записи в зашифрованном виде.","");
-};
+ msg($("backupStatus"),(scope==="archive"?"Архив SafePal и Phantom: ":"Все кошельки SafePal и Phantom: ")+records.length+". Выберите кошелёк и введите его пароль заново. Копия зашифрована.","");
+}
+$("backup").onclick=()=>openBackup("all");
+$("backupArchive").onclick=()=>openBackup("archive");
 $("backupCancel").onclick=cancelBackupConfirm;
 $("backupApprove").onclick=async()=>{
  if(!listReady||exportBusy||$("backupConfirm").hidden||document.hidden)return;
- const records=backupRecords(),candidate=records.find(w=>w.k===$("backupVerifyWallet").value),pw=$("backupConfirmPw").value;
+ const scope=exportScope, records=backupRecords(scope),candidate=records.find(w=>w.k===$("backupVerifyWallet").value),pw=$("backupConfirmPw").value;
  if(!candidate||!pw){msg($("backupStatus"),"Введите пароль выбранного кошелька.","err");return;}
  const epoch=lockEpoch,request=++exportEpoch;
- exportBusy=true;$("backupApprove").disabled=true;$("backupConfirmPw").value="";
+ exportBusy=true;updateExportButtons();$("backupApprove").disabled=true;$("backupConfirmPw").value="";
  try{
+  if(!await guardExport()||epoch!==lockEpoch||request!==exportEpoch||document.hidden)return;
   const words=await decrypt(candidate.c,pw);
   if(!await validMnemonic(words))throw Error("mnemonic");
   if(epoch!==lockEpoch||request!==exportEpoch||document.hidden)return;
   const payload={format:"seed-backup-1",wallets:records.map(({k,label,t,a,c,imp,bt,watch,arch,keep,kind})=>({k,label,t,a,c,imp,bt,watch,arch,keep,kind:kind==="phantom"?"phantom":"safepal"}))};
   cancelBackupConfirm();
-  preparedBackup={name:"Seed-backup-"+new Date().toISOString().slice(0,10)+".json",json:JSON.stringify(payload,null,2)};
+  preparedBackup={name:"Seed-"+(scope==="archive"?"archive":"all")+"-"+new Date().toISOString().slice(0,10)+".json",json:JSON.stringify(payload,null,2)};
   $("backupReady").hidden=false;
   backupExpire=setTimeout(()=>{clearPreparedBackup();msg($("backupStatus"),"Время сохранения истекло. Подтвердите пароль для нового экспорта.","");},120000);
   msg($("backupStatus"),"Копия подготовлена. Выберите способ сохранения. Ничего не отправлено на сервер.","ok");
  }catch{if(epoch===lockEpoch&&request===exportEpoch)msg($("backupStatus"),"Пароль не подходит или не удалось подготовить копию.","err");}
- finally{exportBusy=false;$("backupApprove").disabled=false;}
+ finally{exportBusy=false;$("backupApprove").disabled=false;updateExportButtons();}
 };
 let pendingBackup=null;
 $("restore").onclick=()=>pendingBackup?restoreBackup(pendingBackup):$("backupFile").click();
@@ -1278,6 +1406,7 @@ async function start(){
  try {
   const w=await entropyToMnemonic(new Uint8Array(16));
   if(w.join(" ")!=="abandon ".repeat(11)+"about"||SeedDerive.solAddress(w.join(" "))!==SeedDerive.addresses(w.join(" ")).sol||SeedDerive.addresses(w.join(" ")).trx!=="TUEZSdKsoDHQMeZwihtdoBiN46zxhGWYdH")throw Error("самопроверка");
+  void refreshExportPermission();
   await loadList();if(!listReady)return;
   await loadNotify();await addSolAtas();renderList();$("gen").disabled=false;
   await syncWatch();if(selectedWallets().some(w=>!isArch(w)&&(!bal.verified?.[w.k]||Date.now()-(bal.u?.[w.k]||0)>10*60*1000)))refreshBalances();
