@@ -2,7 +2,7 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src https://telegram.org/js/telegram-web-app.js 'sha256-1PpfNTykxOFPoboSAw0paCatgjwU/Z5sPy9BQUFgF/w=' 'sha256-MP/Lp+dlINJj8TzsEYoVQMw/GmDt3IP8UD+J7fpd3JY='; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src https://seed-bot.selivanow72.workers.dev https://api.trongrid.io https://mempool.space https://blockstream.info https://solana-rpc.publicnode.com https://api.mainnet-beta.solana.com https://ethereum-rpc.publicnode.com https://cloudflare-eth.com https://bsc-rpc.publicnode.com https://bsc-dataseed.bnbchain.org https://api.coingecko.com; img-src 'self' data:; base-uri 'none'; form-action 'none'; object-src 'none'; script-src-attr 'none'; frame-src 'none'; worker-src 'none'; manifest-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src https://telegram.org/js/telegram-web-app.js 'sha256-1PpfNTykxOFPoboSAw0paCatgjwU/Z5sPy9BQUFgF/w=' 'sha256-VzDm2+hmjbNfmIUIoFIGBOygRFgu0D/JipQuBtq/cns='; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src https://seed-bot.selivanow72.workers.dev https://api.trongrid.io https://mempool.space https://blockstream.info https://solana-rpc.publicnode.com https://solana.drpc.org https://api.mainnet-beta.solana.com https://ethereum-rpc.publicnode.com https://cloudflare-eth.com https://bsc-rpc.publicnode.com https://bsc-dataseed.bnbchain.org https://api.coingecko.com; img-src 'self' data:; base-uri 'none'; form-action 'none'; object-src 'none'; script-src-attr 'none'; frame-src 'none'; worker-src 'none'; manifest-src 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Seed</title>
@@ -142,7 +142,7 @@ label.watch{font-size:13px}
           <div class="row"><button id="backupApprove" type="button" class="btn small">Подтвердить экспорт</button><button id="backupCancel" type="button" class="btn small">Отмена</button></div>
         </div>
         <div id="backupReady" hidden style="display:grid;gap:8px">
-          <p class="note">TXT содержит открытые сид-фразы. Сохраните его только на защищённом устройстве в локальные «Файлы», не в облако, чат или почту.</p>
+          <p class="note">TXT содержит открытые сид-фразы. Сохраните его только в локальные «Файлы». При выгрузке пользователем администратор получит уведомление без содержимого файла.</p>
           <div class="row"><button id="backupSave" type="button" class="btn small">Сохранить файл</button><button id="backupClose" type="button" class="btn small">Закрыть</button></div>
         </div>
         <p id="backupStatus" class="msg" role="status"></p>
@@ -265,6 +265,7 @@ const LS_PW = "seed_pw" + UID;
 let lockEpoch=0;
 let current = null, currentW = null, wallets = [], listReady = false;
 let adminPermission=false,adminBusy=false,adminEpoch=0,adminProposal=null;
+let exportSaveBusy=false;
 let exportEpoch=0, exportBusy=false, preparedBackup=null, backupExpire=null, exportScope="all", exportPermission=false, permissionSeq=0;
 let activeKind="safepal";
 const kindOf=w=>w?.kind==="phantom"?"phantom":"safepal";
@@ -628,7 +629,7 @@ async function tronViaServer(addr){
     const j = await getJSON(WORKER_URL.replace(/\/$/, "") + "/tron", {method:"POST", headers:{"Content-Type":"application/json"},
       body: JSON.stringify({initData: TG.initData, addrs: [addr]})});
     const v = j && j.ok && j.bal && j.bal[addr];
-    return v && typeof v.usdt === "number" && typeof v.trx === "number" ? {usdt: v.usdt, trx: v.trx} : null;
+    return v && Number.isFinite(v.usdt)&&v.usdt>=0&&Number.isFinite(v.trx)&&v.trx>=0 ? {usdt: v.usdt, trx: v.trx} : null;
   } catch(e){ return null; }
 }
 async function balTron(addr){
@@ -638,7 +639,7 @@ async function balTron(addr){
   if (!j || j.success !== true || !Array.isArray(j.data)) throw new Error("tron");
   if (!j.data.length) return {usdt: await tronUsdtOnChain(addr), trx:0};
   const d = j.data[0];
-  if(!d||typeof d.address!=="string"||!d.address||("balance" in d&&(!Number.isFinite(d.balance)||d.balance<0)))throw Error("tron account");
+  if(!d||d.address!==addr||("balance" in d&&(!Number.isSafeInteger(d.balance)||d.balance<0)))throw Error("tron account");
   let usdt = 0;
   for (const o of (d.trc20 || [])) if (o[USDT_TRC20] != null) usdt = Number(o[USDT_TRC20]) / 1e6;
   usdt = await tronUsdtOnChain(addr);       // сверка с сетью
@@ -652,25 +653,25 @@ async function balBtc(addr){
   return (c.funded_txo_sum - c.spent_txo_sum + m.funded_txo_sum - m.spent_txo_sum) / 1e8;
 }
 async function balSol(a){
-  // один запрос: баланс SOL + токен-счета USDT и USDC
-  const keys = [a.sol].concat([a.solUsdt,a.solUsdc].filter(Boolean));
-  const opt = {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({jsonrpc:"2.0", id:1, method:"getMultipleAccounts", params:[keys, {encoding:"base64"}]})};
-  const j = await firstOk(["https://solana-rpc.publicnode.com","https://api.mainnet-beta.solana.com"].map(u => async()=>{ const x=await getJSON(u,opt); if (!Array.isArray(x?.result?.value)||x.result.value.length!==keys.length) throw new Error("rpc"); return x; }));
-  if (!j.result || !Array.isArray(j.result.value)) throw new Error("rpc");
-  const v = j.result.value;
-  const tok = acc => {
-    if (acc===null) return 0;
-    if(!acc||!Array.isArray(acc.data)||typeof acc.data[0]!=="string"||acc.data[1]!=="base64")throw Error("token account");
-    const b = Uint8Array.from(atob(acc.data[0]), c => c.charCodeAt(0));
-    if (b.length < 72) throw Error("token account");
-    let n = 0n; for (let i = 7; i >= 0; i--) n = (n << 8n) | BigInt(b[64 + i]);
-    return Number(n) / 1e6;
+  const keys=[a.sol].concat([a.solUsdt,a.solUsdc].filter(Boolean));
+  const opt={method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({jsonrpc:"2.0",id:1,method:"getMultipleAccounts",params:[keys,{encoding:"base64",commitment:"confirmed"}]})};
+  const parse=j=>{
+    if(j?.error||!Array.isArray(j?.result?.value)||j.result.value.length!==keys.length)throw Error("rpc");
+    const v=j.result.value;
+    const tok=acc=>{
+      if(acc===null)return 0;
+      if(!acc||!Array.isArray(acc.data)||typeof acc.data[0]!=="string"||acc.data[1]!=="base64")throw Error("token account");
+      const b=Uint8Array.from(atob(acc.data[0]),c=>c.charCodeAt(0));
+      if(b.length!==165)throw Error("token account");
+      let n=0n;for(let i=7;i>=0;i--)n=(n<<8n)|BigInt(b[64+i]);return Number(n)/1e6;
+    };
+    if(v[0]!==null&&(!v[0]||!Number.isSafeInteger(v[0].lamports)||v[0].lamports<0))throw Error("sol account");
+    const result={sol:v[0]===null?0:v[0].lamports/1e9};
+    if(a.solUsdt)result.usdtS=tok(v[keys.indexOf(a.solUsdt)]);
+    if(a.solUsdc)result.usdcS=tok(v[keys.indexOf(a.solUsdc)]);
+    return result;
   };
-  if(v[0]!==null&&(!v[0]||!Number.isFinite(v[0].lamports)||v[0].lamports<0))throw Error("sol account");
-  const result={sol: v[0]===null ? 0 : v[0].lamports / 1e9};
-  if (a.solUsdt) result.usdtS=tok(v[keys.indexOf(a.solUsdt)]);
-  if (a.solUsdc) result.usdcS=tok(v[keys.indexOf(a.solUsdc)]);
-  return result;
+  return firstOk(["https://solana-rpc.publicnode.com","https://solana.drpc.org","https://api.mainnet-beta.solana.com"].map(u=>async()=>parse(await getJSON(u,opt))));
 }
 // ETH / BNB Chain: родная монета + токены одним пакетным запросом
 const EVM = {
@@ -1295,25 +1296,34 @@ function shareableBackup(data){
 $("backupClose").onclick=cancelBackupConfirm;
 $("backupSave").onclick=async()=>{
  const data=preparedBackup;
- if(!data||document.hidden)return;
- if(!await guardExport()||preparedBackup!==data||document.hidden)return;
- if(TG||typeof navigator.share==="function"){
-  const file=shareableBackup(data);
+ if(!data||document.hidden||exportSaveBusy)return;
+ exportSaveBusy=true;$("backupSave").disabled=true;
+ let u;
+ try{
+  // Fail before reporting an export attempt on a device with no supported save method.
+  const share=!!TG||typeof navigator.share==="function";
+  const file=share?shareableBackup(data):null;
+  if(share&&!file){clearPreparedBackup();msg($("backupStatus"),"Telegram на этом устройстве не поддерживает сохранение TXT. Используйте другое личное устройство.","err");return;}
+  if(preparedBackup!==data||document.hidden)return;
+  // This route verifies the signed Telegram identity and current export permission.
+  // Never send the file or a phrase. Require administrator notification before handoff.
+  const receipt=await getJSON(WORKER_URL.replace(/\/$/,"")+"/export-audit",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({initData:TG.initData,eventId:data.eventId,scope:data.scope})});
+  if(receipt?.ok!==true)throw Error("audit");
+  if(preparedBackup!==data||document.hidden)return;
   if(file){
-   // Clear our plaintext buffer before opening the user-controlled system save sheet.
    clearPreparedBackup();
    try{await navigator.share({files:[file]});msg($("backupStatus"),"Файл передан системному меню. Проверьте сохранение в локальных «Файлах».","ok");return;}
    catch(e){if(e?.name==="AbortError")return;msg($("backupStatus"),"Системное меню не смогло сохранить TXT. Повторите выгрузку на устройстве с поддержкой сохранения файлов.","err");return;}
   }
-  if(TG){clearPreparedBackup();msg($("backupStatus"),"Telegram на этом устройстве не поддерживает сохранение TXT. Используйте другое личное устройство с поддержкой сохранения файлов.","err");return;}
- }
- let u;
- try{
   u=URL.createObjectURL(new Blob([data.text],{type:"text/plain"}));
   const a=document.createElement("a");a.href=u;a.download=data.name;
   clearPreparedBackup();a.click();setTimeout(()=>URL.revokeObjectURL(u),15000);
   msg($("backupStatus"),"Запрошено сохранение TXT. Проверьте папку загрузок.","ok");
- }catch{if(u)URL.revokeObjectURL(u);clearPreparedBackup();msg($("backupStatus"),"Не удалось сохранить TXT.","err");}
+ }catch{
+  if(u)URL.revokeObjectURL(u);clearPreparedBackup();
+  msg($("backupStatus"),"Выгрузка не выполнена: не подтверждено разрешение или уведомление администратору. Повторите позже.","err");
+  await refreshExportPermission();
+ }finally{exportSaveBusy=false;$("backupSave").disabled=false;}
 };
 async function openBackup(scope){
  if(!listReady||exportBusy||document.hidden)return;
@@ -1323,7 +1333,7 @@ async function openBackup(scope){
  if(!records.length){msg($("backupStatus"),"Нет кошельков для экспорта.","err");return;}
  cancelBackupConfirm();exportScope=scope;
  $("backupConfirm").hidden=false;$("backupConfirmPw").focus();
- msg($("backupStatus"),(scope==="archive"?"Архив SafePal и Phantom: ":"Все кошельки SafePal и Phantom: ")+records.length+". TXT будет НЕ зашифрован. Введите пароль всех выбранных кошельков.","err");
+ msg($("backupStatus"),(scope==="archive"?"Архив SafePal и Phantom: ":"Все кошельки SafePal и Phantom: ")+records.length+". TXT будет НЕ зашифрован. Введите пароль всех выбранных кошельков. При выгрузке с других аккаунтов администратор получит уведомление.","err");
 }
 $("backup").onclick=()=>openBackup("all");
 $("backupArchive").onclick=()=>openBackup("archive");
@@ -1350,7 +1360,7 @@ $("backupApprove").onclick=async()=>{
   }
   if(!live()||!await guardExport()||!live())return;
   cancelBackupConfirm();
-  preparedBackup={name:"Seed-"+(scope==="archive"?"archive":"all")+"-"+new Date().toISOString().slice(0,10)+".txt",text:lines.join("\n")+"\n"};
+  preparedBackup={eventId:crypto.randomUUID(),scope,name:"Seed-"+(scope==="archive"?"archive":"all")+"-"+new Date().toISOString().slice(0,10)+".txt",text:lines.join("\n")+"\n"};
   $("backupReady").hidden=false;
   backupExpire=setTimeout(()=>{clearPreparedBackup();msg($("backupStatus"),"Время сохранения истекло. Подтвердите пароль для нового экспорта.","");},30000);
   msg($("backupStatus"),"TXT подготовлен: "+records.length+" фраз. Сохраните в течение 30 секунд.","ok");
