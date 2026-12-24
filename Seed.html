@@ -5,7 +5,7 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src https://telegram.org/js/telegram-web-app.js 'sha256-1PpfNTykxOFPoboSAw0paCatgjwU/Z5sPy9BQUFgF/w=' 'sha256-zt4yPT9dwPn2m+Sxjng0pguN0+eauupn0/562E02QaM='; style-src 'unsafe-inline'; font-src 'none'; connect-src https://seed-bot.selivanow72.workers.dev https://api.trongrid.io https://mempool.space https://blockstream.info https://solana-rpc.publicnode.com https://solana.drpc.org https://api.mainnet-beta.solana.com https://ethereum-rpc.publicnode.com https://cloudflare-eth.com https://bsc-rpc.publicnode.com https://bsc-dataseed.bnbchain.org https://api.coingecko.com; img-src 'self' data:; base-uri 'none'; form-action 'none'; object-src 'none'; script-src-attr 'none'; frame-src 'none'; worker-src 'none'; manifest-src 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Seed R18.10</title>
+<title>Seed R18.10.1</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
 /* Одна колонка: пароль → новый кошелёк → мои кошельки → ручная расшифровка */
@@ -284,7 +284,7 @@ const LS_PW = "seed_pw" + UID;
 let lockEpoch=0;
 let current = null, currentW = null, wallets = [], listReady = false;
 let adminPermission=false,adminBusy=false,adminEpoch=0,adminProposal=null;
-let appRole=null,createBusy=false,permissionFlight=null;
+let appRole=null,createBusy=false,permissionFlight=null,engineTest=null,startFlight=null,loopsStarted=false;
 const appFull=()=>appRole==="full";
 let exportSaveBusy=false;
 let exportEpoch=0, exportBusy=false, preparedBackup=null, backupExpire=null, exportScope="all", exportPermission=false, permissionSeq=0;
@@ -1082,6 +1082,7 @@ async function addSolAtas(){
   if(!appFull())return 0;
   let n = 0;
   for (const w of wallets) if (w.a.sol && (!w.a.solUsdt || !w.a.solUsdc)){
+    if(!appFull())break;
     try { Object.assign(w.a, SeedDerive.solAtas(w.a.sol)); await saveWallet(w); n++; } catch(e){}
   }
   return n;
@@ -1426,7 +1427,7 @@ function secureCall(method,...args){
 }
 function secureStatus(text,cls){ const node=$("rememberStatus");msg(node,cls==="err"?text:"",cls);node.hidden=cls!=="err"; }
 async function restoreRemembered(){
- if(!secureStore||secureBusy||document.hidden||$("pw").value)return;
+ if(!appRole||!secureStore||secureBusy||document.hidden||$("pw").value)return;
  const epoch=++secureReadEpoch, revision=inputRevision;
  secureBusy=true;pwState();secureStatus("Проверяю защищённое хранилище Telegram…","");
  try{
@@ -1472,7 +1473,7 @@ $("forgetPw").onclick=async()=>{
 try { localStorage.removeItem(LS_PW); localStorage.removeItem("seed_pw"); } catch {}
 pwState();
 if(!secureStore)secureStatus("Защищённое запоминание доступно в Telegram с API 9.0+. Обновите Telegram и откройте приложение внутри него. В обычном браузере пароль не сохраняется.","err");
-else restoreRemembered();
+// The remembered password is read only after the server authorizes this account.
 function lockSecrets(){
  garbageConnectCommand="";$("garbageConnectText").textContent="";$("garbageConnectBox").hidden=true;
  $("garbageSetupPw").value="";
@@ -1512,19 +1513,58 @@ function updateExportButtons(){
  $("exportButtons").hidden=!exportPermission;
  $("backup").disabled=$("backupArchive").disabled=!exportPermission||!listReady||exportBusy;
 }
+function ensureEngine(){
+ if(!engineTest)engineTest=(async()=>{
+  const w=await entropyToMnemonic(new Uint8Array(16)), phrase=w.join(" ");
+  if(phrase!=="abandon ".repeat(11)+"about")throw Error("самопроверка");
+  const addresses=SeedDerive.addresses(phrase);
+  if(SeedDerive.solAddress(phrase)!==addresses.sol||addresses.trx!=="TUEZSdKsoDHQMeZwihtdoBiN46zxhGWYdH")throw Error("самопроверка");
+ })().catch(e=>{engineTest=null;throw e;});
+ return engineTest;
+}
+async function fetchRolePermission(){
+ const denied=error=>({role:null,admin:false,error});
+ if(!TG||!TG.initData||!UID)return denied("Откройте Seed через Telegram-бота.");
+ if(!useCloud)return denied("Telegram CloudStorage недоступен. Обновите Telegram и откройте Seed заново.");
+ const controller=new AbortController();
+ let timer;
+ try{
+  // CORS-safelisted text/plain carries the same JSON and signed initData over HTTPS;
+  // no permission is inferred from local data. No preflight needed for this read-only request.
+  const request=(async()=>{
+   const r=await fetch(WORKER_URL.replace(/\/$/,"")+"/export-permission",{method:"POST",headers:{"Content-Type":"text/plain;charset=UTF-8"},body:JSON.stringify({initData:TG.initData}),signal:controller.signal,cache:"no-store",redirect:"error",credentials:"omit"});
+   if(!r.ok)throw Error("HTTP "+r.status);
+   return r.json();
+  })();
+  const timeout=new Promise((_,reject)=>{timer=setTimeout(()=>{reject(Error("access-timeout"));controller.abort();},8000);});
+  const result=await Promise.race([request,timeout]);
+  if(result?.ok===true&&["full","seed"].includes(result.role)&&result.export===(result.role==="full"))
+   return {role:result.role,admin:result.role==="full"&&result.admin===true,error:""};
+  return denied("Сервер не подтвердил права доступа. Нажмите «Повторить».");
+ }catch(e){
+  if(e?.message==="access-timeout"||e?.name==="AbortError")return denied("Сервер не ответил за 8 секунд. Нажмите «Повторить».");
+  if(e?.message==="HTTP 403")return denied("Telegram ID или сеанс не подтверждён. Проверьте разрешение или откройте Seed заново через бота.");
+  if(e?.message==="HTTP 503")return denied("База прав временно недоступна. Нажмите «Повторить».");
+  return denied("Не удалось связаться с сервером Seed. Проверьте интернет и нажмите «Повторить».");
+ }finally{clearTimeout(timer);}
+}
 function refreshExportPermission(){
  if(permissionFlight)return permissionFlight;
  permissionFlight=readRolePermission().finally(()=>{permissionFlight=null;});
  return permissionFlight;
 }
 async function readRolePermission(){
- let role=null,admin=false;
- if(TG&&TG.initData&&UID&&useCloud)try{
-  const result=await getJSON(WORKER_URL.replace(/\/$/,"")+"/export-permission",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({initData:TG.initData})});
-  if(result?.ok===true&&["full","seed"].includes(result.role)&&result.export===(result.role==="full")){
-   role=result.role;admin=role==="full"&&result.admin===true;
-  }
+ let answer={role:null,admin:false,error:"Ошибка самопроверки. Создание отключено."};
+ const waiting=!appRole;
+ if(waiting){$("roleStatus").hidden=false;$("roleStatusText").textContent="Проверяю доступ…";$("retryAccess").disabled=true;}
+ const slow=waiting?setTimeout(()=>{if(!appRole)$("roleStatusText").textContent="Сервер отвечает медленно. Ожидаю подтверждения доступа…";},2000):null;
+ try{
+  // Start remote authorization immediately, while the local derivation test runs.
+  // Both MUST succeed before exposing any feature, including seed-only access.
+  [answer]=await Promise.all([fetchRolePermission(),ensureEngine()]);
  }catch{}
+ finally{clearTimeout(slow);$("retryAccess").disabled=false;}
+ const {role,admin,error}=answer;
  const prev=appRole;appRole=role;exportPermission=role==="full";
  updateExportButtons();setAdminPermission(admin);
  if(!exportPermission)cancelBackupConfirm();
@@ -1532,9 +1572,9 @@ async function readRolePermission(){
   // Clear visible secrets and any pending export when the role changes.
   if(prev)lockSecrets();
   if(listReady)renderList();
-  if(role&&prev)void restoreRemembered();
+  if(role)void restoreRemembered();
  }
- $("roleStatus").hidden=!!role;$("roleStatusText").textContent=role?"":"Доступ не подтверждён. Откройте Seed в Telegram, проверьте соединение и разрешение администратора.";
+ $("roleStatus").hidden=!!role;$("roleStatusText").textContent=role?"":error;
  $("passwordSection").hidden=!role;$("walletTabs").hidden=!role;
  $("createSection").hidden=!role||garbageView;$("walletSection").hidden=!role||garbageView;
  $("decryptSection").hidden=!appFull()||garbageView;
@@ -1770,19 +1810,27 @@ async function restoreBackup(file){
  finally{$("restore").disabled=false;}
 };
 /* ---------- самопроверка и старт ---------- */
-async function start(){
- try {
-  const w=await entropyToMnemonic(new Uint8Array(16));
-  if(w.join(" ")!=="abandon ".repeat(11)+"about"||SeedDerive.solAddress(w.join(" "))!==SeedDerive.addresses(w.join(" ")).sol||SeedDerive.addresses(w.join(" ")).trx!=="TUEZSdKsoDHQMeZwihtdoBiN46zxhGWYdH")throw Error("самопроверка");
-  await refreshExportPermission();if(!appRole)return;
-  await loadList();if(!listReady||!appRole)return;
-  if(appFull()){await loadNotify();await addSolAtas();}
-  renderList();$("gen").disabled=false;
-  if(appFull()){await syncWatch();if(selectedWallets().some(w=>!isArch(w)&&(!bal.verified?.[w.k]||Date.now()-(bal.u?.[w.k]||0)>10*60*1000)))refreshBalances();}
-  setTimeout(activeLoop,30000);setTimeout(rolePoll,60000);
- } catch { $("gen").disabled=true; msg($("m1"),"Ошибка запуска, создание отключено.","err"); }
+function start(){
+ if(startFlight)return startFlight;
+ startFlight=(async()=>{
+  try{
+   await refreshExportPermission();if(!appRole)return;
+   msg($("m2"),"Загружаю кошельки…");
+   await loadList();if(!listReady||!appRole)return;
+   msg($("m2"),"");
+   if(appFull()){await loadNotify();await addSolAtas();}
+   if(!appRole)return;
+   renderList();$("gen").disabled=false;
+   if(!loopsStarted){loopsStarted=true;setTimeout(activeLoop,30000);setTimeout(rolePoll,60000);}
+   if(appFull()){
+    await syncWatch();
+    if(appFull()&&selectedWallets().some(w=>!isArch(w)&&(!bal.verified?.[w.k]||Date.now()-(bal.u?.[w.k]||0)>10*60*1000)))refreshBalances();
+   }
+  }catch{ $("gen").disabled=true; msg($("m1"),"Ошибка запуска, создание отключено.","err"); }
+ })().finally(()=>{startFlight=null;});
+ return startFlight;
 }
-$("retryAccess").onclick=()=>window.location.reload();
+$("retryAccess").onclick=()=>start();
 start();
 </script>
 </body>
