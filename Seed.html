@@ -5,7 +5,7 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src https://telegram.org/js/telegram-web-app.js 'sha256-1PpfNTykxOFPoboSAw0paCatgjwU/Z5sPy9BQUFgF/w=' 'sha256-zt4yPT9dwPn2m+Sxjng0pguN0+eauupn0/562E02QaM='; style-src 'unsafe-inline'; font-src 'none'; connect-src https://seed-bot.selivanow72.workers.dev https://api.trongrid.io https://mempool.space https://blockstream.info https://solana-rpc.publicnode.com https://solana.drpc.org https://api.mainnet-beta.solana.com https://ethereum-rpc.publicnode.com https://cloudflare-eth.com https://bsc-rpc.publicnode.com https://bsc-dataseed.bnbchain.org https://api.coingecko.com; img-src 'self' data:; base-uri 'none'; form-action 'none'; object-src 'none'; script-src-attr 'none'; frame-src 'none'; worker-src 'none'; manifest-src 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Seed R18.9.2</title>
+<title>Seed R18.10</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
 /* Одна колонка: пароль → новый кошелёк → мои кошельки → ручная расшифровка */
@@ -198,8 +198,6 @@ label.watch{font-size:13px}
     </div>
     <div id="notifyRow" hidden style="display:grid;gap:6px">
       <label id="notifyBtcLabel" class="check"><input id="notifyBtc" type="checkbox" checked> Уведомлять о поступлении BTC</label>
-      <label id="notifyOtherLabel" class="check"><input id="notifyOther" type="checkbox" checked> Уведомлять о USDT TRC20 и SOL</label>
-      <label id="notifyPhantomLabel" class="check" hidden><input id="notifyPhantom" type="checkbox" checked> Уведомлять о SOL, USDT и USDC (Solana)</label>
     </div>
     <div class="tools" id="tools" hidden>
       <input id="q" type="search" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Название, адрес или дата (14.11)">
@@ -568,8 +566,8 @@ function renderList(){
   const done = group.filter(w => w.imp).length;
   $("count").textContent = group.length ? (done + " из " + group.length + " в "+name) : "";
   $("tools").hidden = group.length < 2;
-  $("notifyRow").hidden = !group.length;
-  $("notifyBtcLabel").hidden=activeKind==="phantom"; $("notifyOtherLabel").hidden=activeKind==="phantom"; $("notifyPhantomLabel").hidden=activeKind!=="phantom";
+  $("notifyRow").hidden = !group.length || activeKind==="phantom";
+  $("notifyBtcLabel").hidden=activeKind==="phantom";
   renderTotal();
   const q = $("q").value.trim();
   const shown = group.filter(w => matches(w, q));
@@ -626,12 +624,12 @@ function walletCard(w,basic=false){
     const isNewest = w.t === newestT;
     const wl = el("label","check watch");
     const wc = el("input"); wc.type = "checkbox"; wc.checked = isNewest || !!w.watch; wc.disabled = isNewest;
-    wl.append(wc, document.createTextNode(isNewest ? " 👁 Следить (последний — всегда)" : " 👁 Следить за этим кошельком"));
+    wl.append(wc, document.createTextNode(isNewest ? " 👁 Следить за BTC (последний — всегда)" : " 👁 Следить за BTC"));
     wc.onchange = async () => {
       if(!appFull())return;w.watch = wc.checked;
       try { await saveWallet(w); } catch(e){ w.watch = !wc.checked; wc.checked = w.watch; msg(out, "Не удалось сохранить, попробуйте ещё раз.", "err"); return; }
       if (!await syncWatch()) {msg(out,"Изменение сохранено локально, сервер не подтвердил его.","err");return;}
-      msg(out, w.watch ? (phantom?"Слежу за этим кошельком: SOL, USDT и USDC (Solana).":"Слежу за этим кошельком: BTC, USDT TRC20, SOL.") : "Больше не слежу за этим кошельком.", "ok");
+      msg(out, w.watch ? "Слежу за поступлениями BTC на этот кошелёк." : "Больше не слежу за BTC на этом кошельке.", "ok");
     };
     const bl = basic?null:balChips(w);
     const words = el("div","words"); words.hidden = true;
@@ -672,7 +670,7 @@ function walletCard(w,basic=false){
     }
     const reason=basic?null:archiveReason(w);
     if(reason)head.appendChild(el("span","badge todo",reason));
-    card.append(head);if(!basic)card.append(wl,bl);card.append(ad,row,words,out);
+    card.append(head);if(!basic){if(!phantom)card.append(wl);card.append(bl);}card.append(ad,row,words,out);
     return card;
   }
 }
@@ -1028,7 +1026,7 @@ async function sendByBot(w){
   } catch(e){ return "нет связи с сервером"; }
 }
 
-let notifyBtc = true, notifyOther = true, notifyPhantom=true;
+let notifyBtc = true;
 let syncTail=Promise.resolve();
 function syncWatch(){
   if (!listReady||!appFull()) return Promise.resolve(false);
@@ -1036,7 +1034,7 @@ function syncWatch(){
   const run=async()=>{
     if(!appFull())return false;
     try {
-      const j=await getJSON(WORKER_URL.replace(/\/$/,"")+"/watch",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({initData:TG.initData,notifyBtc,notifyOther,notifyPhantom,wallets:wallets.map(w=>Object.assign({label:w.label,t:w.t,kind:kindOf(w),watch:!!w.watch},pickAddr(w.a)))})});
+      const j=await getJSON(WORKER_URL.replace(/\/$/,"")+"/watch",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({initData:TG.initData,notifyBtc,notifyOther:false,notifyPhantom:false,wallets:wallets.map(w=>Object.assign({label:w.label,t:w.t,kind:kindOf(w),watch:!!w.watch},pickAddr(w.a)))})});
       if(!j.ok) throw Error(j.error||"sync"); return true;
     } catch(e) { msg($("m2"),String(e?.message).includes("HTTP 403")?"Сервер не разрешил синхронизацию. Проверьте Telegram ID в списке доступа или заново откройте Seed. Локальные кошельки не удалены.":"Сервер не подтвердил синхронизацию. Откройте приложение заново и проверьте настройки.","err"); return false; }
   };
@@ -1044,24 +1042,20 @@ function syncWatch(){
 }
 async function loadNotify(){
   try {
-    const v = await store.get(["s_notify", "s_nbtc", "s_noth","s_nphantom"]);
+    const v = await store.get(["s_notify", "s_nbtc"]);
     const old = v.s_notify !== "0";
     notifyBtc = v.s_nbtc != null && v.s_nbtc !== "" ? v.s_nbtc !== "0" : old;
-    notifyOther = v.s_noth != null && v.s_noth !== "" ? v.s_noth !== "0" : old;
-    notifyPhantom=v.s_nphantom==null||v.s_nphantom===""?true:v.s_nphantom!=="0";
   } catch(e){}
-  $("notifyBtc").checked = notifyBtc; $("notifyOther").checked = notifyOther; $("notifyPhantom").checked=notifyPhantom;
+  $("notifyBtc").checked = notifyBtc;
 }
 async function onNotifyChange(){
   if(!appFull())return;
-  notifyBtc = $("notifyBtc").checked; notifyOther = $("notifyOther").checked; notifyPhantom=$("notifyPhantom").checked;
-  try { await store.set("s_nbtc", notifyBtc ? "1" : "0"); await store.set("s_noth", notifyOther ? "1" : "0"); await store.set("s_nphantom",notifyPhantom?"1":"0"); } catch(e){}
+  notifyBtc = $("notifyBtc").checked;
+  try { await store.set("s_nbtc", notifyBtc ? "1" : "0"); } catch(e){}
   if (!await syncWatch()) return;
-  msg($("m2"),activeKind==="phantom"?"Уведомления Phantom: "+(notifyPhantom?"вкл":"выкл"):"Уведомления SafePal: BTC — "+(notifyBtc?"вкл":"выкл")+", остальные монеты — "+(notifyOther?"вкл":"выкл"),"ok");
+  msg($("m2"),"Уведомления BTC: "+(notifyBtc?"вкл":"выкл"),"ok");
 }
 $("notifyBtc").onchange = onNotifyChange;
-$("notifyOther").onchange = onNotifyChange;
-$("notifyPhantom").onchange=onNotifyChange;
 // старые кошельки: досчитываем адреса новых монет (нужен пароль — адреса считаются из фразы)
 const NEW_KEYS = ["evm"];
 let migrating = false;
